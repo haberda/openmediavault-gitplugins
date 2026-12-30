@@ -1,3 +1,11 @@
+openmediavault-gitplugins (8.0.0) unstable; urgency=medium
+
+  * First regular release. The version now starts with 8, the version of
+    openmediavault that the plugin is made for. Otherwise it is the same as
+    0.2.2.
+
+ -- openmediavault-gitplugins contributors <haberda@users.noreply.github.com>  Wed, 30 Dec 2026 16:00:00 -0800
+
 openmediavault-gitplugins (0.2.2) unstable; urgency=medium
 
   * The repository of this plugin is in the list from the start, so that it

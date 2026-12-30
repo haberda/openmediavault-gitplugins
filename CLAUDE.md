@@ -13,6 +13,9 @@ Git repositories. User documentation is in `README.md`.
   `omv-gitplugins`, never as root (`as_builder`).
 - Text from a repository goes through `plain()` before the web interface shows
   it in a table, because OMV evaluates templates in it.
+- Versions start with the major version of openmediavault: 8.x.y for OMV 8. Push
+  `main` and the version tag together (`git push --atomic`). Without a tag users
+  follow the branch and get versions such as 8.0.0+git..., which are newer than 8.0.0.
 - Every user-visible change gets a line in `debian/changelog`; update
   `README.md` when behaviour changes.
 
