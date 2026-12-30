@@ -15,7 +15,7 @@ data:
     selectionType: single
     hints:
       - type: info
-        text: _("Add openmediavault plugins by the link to their Git repository. Install builds the newest version on this system and installs it. New versions of installed plugins are then listed under System > Update Management.")
+        text: _("Add openmediavault plugins by the link to their Git repository. Install uses the ready-made package of the newest release, or builds it on this system if there is none. New versions of installed plugins are then listed under System > Update Management.")
         dismissible: true
         stateId: 0f2f3c1e-6a0b-4b0e-9a51-6f5d7f0f6a02
     sorters:
@@ -81,14 +81,14 @@ data:
         minWidth: 155
         sortable: true
         cellTemplateName: template
-        cellTemplateConfig: '{{ installed or "-" }}'
+        cellTemplateConfig: '{{ installed or "-" }}{% if installedorigin == "release" %}<br><span class="omv-color-hint">Downloaded</span>{% elif installedorigin == "build" %}<br><span class="omv-color-hint">Built here</span>{% endif %}'
       - name: _("Newest")
         prop: available
         flexGrow: 2
         minWidth: 155
         sortable: true
         cellTemplateName: template
-        cellTemplateConfig: '{{ available or "-" }}{% if prerelease %}<br><span class="omv-color-warning">Pre-release</span>{% endif %}'
+        cellTemplateConfig: '{{ available or "-" }}{% if prerelease %}<br><span class="omv-color-warning">Pre-release</span>{% endif %}{% if available != installed and availableorigin == "release" %}<br><span class="omv-color-hint">Downloaded</span>{% elif available != installed and availableorigin == "build" %}<br><span class="omv-color-hint">Built here</span>{% endif %}'
       - name: _("Link")
         prop: url
         flexGrow: 5
@@ -177,7 +177,7 @@ data:
             successUrl: /reload
       - type: iconButton
         icon: mdi:package-variant-closed
-        tooltip: _("Build only, to install it under System > Plugins")
+        tooltip: _("Download or build only, to install it under System > Plugins")
         enabledConstraints:
           minSelected: 1
           maxSelected: 1
@@ -189,14 +189,14 @@ data:
           type: taskDialog
           taskDialog:
             config:
-              title: _("Build plugin")
+              title: _("Download or build plugin")
               startOnInit: true
               autoScroll: true
               buttons:
                 start:
                   hidden: true
                 stop:
-                  text: _("Close (the build continues)")
+                  text: _("Close (the job continues)")
               request:
                 service: GitPlugins
                 method: build
@@ -213,7 +213,7 @@ data:
           url: "/system/gitplugins/details/{{ _selected[0].uuid }}"
       - type: iconButton
         icon: mdi:text-box-outline
-        tooltip: _("Log of the last build")
+        tooltip: _("Log of the last job")
         enabledConstraints:
           minSelected: 1
           maxSelected: 1
@@ -271,7 +271,7 @@ data:
                 prop: canaccept
         confirmationDialogConfig:
           template: confirmation-danger
-          message: _("The author moved the tag of version {{ _selected[0].available }} to another commit after it was built here. That is unusual, and could mean that somebody else changed the repository. Accept the new commit?")
+          message: _("The author moved the tag of version {{ _selected[0].available }} to another commit after it was downloaded or built here. That is unusual, and could mean that somebody else changed the repository. Accept the new commit?")
         execute:
           type: request
           request:

@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -82,6 +83,29 @@ class Choose(unittest.TestCase):
             self.choose(self.TAGS, branch="gone")
 
 
+class Releases(unittest.TestCase):
+    def test_addresses(self):
+        for url, expected in {
+                "https://github.com/a/b.git": (
+                    "https://api.github.com/repos/a/b/releases/tags/v1%2F2",
+                    "https://github.com/a/b/releases/download/v1%2F2/"),
+                "https://git.example.org:3000/sub/a/b": (
+                    "https://git.example.org:3000/sub/api/v1/repos/a/b/releases/tags/v1%2F2",
+                    "https://git.example.org:3000/sub/a/b/releases/download/v1%2F2/"),
+                "https://example.org/b.git": None}.items():
+            self.assertEqual(gp.release_urls(url, "v1/2"), expected)
+
+    def test_files(self):
+        names = ["openmediavault-example_1.0.beta1_arm64.deb", "openmediavault-example.deb",
+                 "openmediavault-example_1.0.beta1_amd64.deb", "openmediavault-example-extra_1.deb",
+                 "openmediavault-example_1.0.tar.gz", "../openmediavault-example_1.deb",
+                 "openmediavault-example_1 {{ 7 }}.deb", "openmediavault-example-dbgsym_1_amd64.deb"]
+        release = {"assets": [{"name": n, "size": 1} for n in names] + [{"name": None}]}
+        self.assertEqual([x[0] for x in gp.release_files(release, "openmediavault-example", "amd64")],
+                         ["openmediavault-example_1.0.beta1_amd64.deb", "openmediavault-example.deb"])
+        self.assertEqual(gp.release_files({"assets": None}, "openmediavault-example", "amd64"), [])
+
+
 class Metadata(unittest.TestCase):
     def test_package(self):
         package = gp.pick_package(gp.paragraphs(CONTROL))
@@ -135,6 +159,10 @@ class Pages(unittest.TestCase):
         for path in glob.glob(self.ROOT + "/datamodels/*.json"):
             with self.subTest(path=os.path.basename(path)), open(path) as f:
                 json.load(f)
+
+
+def gp_publish(repo, state, version):
+    gp.save(repo.uuid, {**state, "published": version})
 
 
 class Files(unittest.TestCase):
@@ -234,6 +262,90 @@ class Files(unittest.TestCase):
         self.assertIn("openmediavault-other", self.check()["error"])
         self.assertEqual(self.row()["status"], "error")
         self.assertFalse(self.row()["caninstall"])
+
+    # A ready-made package instead of a build
+
+    def deb(self, version="1.0", package="openmediavault-example", arch="all"):
+        if not shutil.which("dpkg-deb"):
+            self.skipTest("needs dpkg-deb")
+        root = tempfile.mkdtemp(dir=self.tmp)
+        os.mkdir(root + "/DEBIAN")
+        with open(root + "/DEBIAN/control", "w") as f:
+            f.write("Package: %s\nVersion: %s\nArchitecture: %s\nMaintainer: a <a@example.org>\n"
+                    "Description: x\n" % (package, version, arch))
+        subprocess.check_call(["dpkg-deb", "-b", root, root + ".deb"], stdout=subprocess.DEVNULL)
+        with open(root + ".deb", "rb") as f:
+            return f.read()
+
+    def build_with(self, data, name="openmediavault-example_1.0_all.deb", **asset):
+        """Run a build with a release that has this file. Returns the kept
+        item and whether it was built."""
+        asked = []
+
+        def curl(url, *args, **_):
+            asked.append(url)
+            if "/api/" in url:
+                if data is None:
+                    raise gp.NoPackage("The requested URL returned error: 404")
+                return json.dumps({"tag_name": "v1.0", "assets": [{
+                    "name": name, "size": len(data), **asset,
+                    "browser_download_url": "http://elsewhere.example.org/x.deb"}]}).encode()
+            with open(args[args.index("--output") + 1], "wb") as f:
+                f.write(data)
+            return b""
+        built = self.tmp + "/openmediavault-example_1.0_all.deb"
+        with mock.patch.object(gp, "curl", curl), mock.patch.object(gp, "publish", gp_publish), \
+                mock.patch.object(gp, "architecture", lambda: "amd64"), \
+                mock.patch.object(gp, "release_urls", lambda url, tag: ("http://x/api/", "http://x/")), \
+                mock.patch.object(gp, "build_package", return_value=built) as build:
+            item = gp.do_build(gp.repos()[0])
+        self.assertFalse([x for x in asked if "elsewhere" in x])
+        return item, build.called
+
+    def test_ready_made_package(self):
+        self.release("1.0")
+        data = self.deb()
+        item, built = self.build_with(data)
+        self.assertEqual((item["origin"], built), ("release", False))
+        with open("%s/%s/%s" % (gp.STORE, UUID, item["file"]), "rb") as f:
+            self.assertEqual(f.read(), data)
+        self.assertEqual(self.row()["availableorigin"], "release")
+        self.assertIn(item["sha256"], gp.details(gp.repos()[0]))
+        self.assertIn("1.0", gp.load(UUID)["pins"])
+        # Turned off afterwards: built from source, although it is here.
+        self.config(buildonly=1)
+        item, built = self.build_with(data)
+        self.assertEqual((item["origin"], built), ("build", True))
+
+    def test_unsuitable_packages_are_built(self):
+        self.release("1.0")
+        good = self.deb()
+        for why, data, asset in (
+                ("no suitable", None, {}),
+                ("contains openmediavault-other 1.0", self.deb(package="openmediavault-other"), {}),
+                ("contains openmediavault-example 1.1", self.deb("1.1"), {}),
+                ("for arm64 systems", self.deb(arch="arm64"), {}),
+                ("not a valid", good[:-20], {}),
+                ("damaged or incomplete", good, {"size": len(good) + 1}),
+                ("damaged", good, {"digest": "sha256:" + "0" * 64}),
+                ("larger than", good, {"size": gp.MAX_PACKAGE + 1}),
+                ("not a valid Debian", b"<html>", {})):
+            with self.subTest(why):
+                gp.save(UUID, {})
+                with mock.patch.object(gp, "say") as say:
+                    item, built = self.build_with(data, **asset)
+                self.assertEqual((item["origin"], built), ("build", True))
+                self.assertIn(why, " ".join(str(x) for x in say.call_args_list))
+
+    def test_package_with_missing_dependencies_is_built(self):
+        self.release("1.0")
+        data = self.deb()
+        with mock.patch.object(gp, "missing_dependencies", lambda depends: "libold"):
+            self.assertTrue(self.build_with(data)[1])
+
+    def test_branch_is_always_built(self):
+        self.assertIsNone(gp.download_package(gp.Repo(url="https://example.org/a/b"),
+                                              {"ref": "refs/heads/main"}))
 
     def test_moved_tag_blocks_builds(self):
         commit = self.release("1.0")

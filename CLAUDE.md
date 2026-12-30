@@ -43,6 +43,13 @@ the build user: `git/`, the Debian to build in). Logs of the last job:
 - OMV pins local package folders to 995, so a package here wins over other
   sources, but is never a downgrade by itself. That is why the name of the
   package is stored when the repository is added.
+- GitHub, Gitea and Forgejo describe a release at `repos/O/R/releases/tags/TAG`
+  and serve its files at `O/R/releases/download/TAG/NAME`. The address of a file
+  is made from the link of the user, never taken from the answer. GitHub writes
+  `.` for `~` in file names, so only the contents tell the version.
+- A download never makes a version fail: any problem leads to a build. It is not
+  repeated for a version that is here already, so a file that is replaced later
+  is not picked up by itself.
 - `/tmp` is a small tmpfs on OMV. sbuild unpacks a whole Debian, so `TMPDIR`
   points to the system disk.
 - debhelper compat 14 exists only in backports; the Debian to build in has it.
@@ -65,5 +72,5 @@ the build user: `git/`, the Debian to build in). Logs of the last job:
 The unit tests do not prove that a page or a build works. Before a release,
 install the package in a throwaway VM with the current and the newest
 openmediavault, `touch /etc/omv-gitplugins-testvm`, and run
-`tests/vm/updates.sh 1` and `2` (each in a VM of its own, about 90 seconds).
+`tests/vm/updates.sh 1`, `2` and `3` (each in a VM of its own, about 90 seconds).
 Then try the buttons of the pages in a browser, and purge and install again.

@@ -167,6 +167,7 @@ class OMVRpcServiceGitPlugins extends \OMV\Rpc\ServiceAbstract
             "subdir" => $subdir,
             "prerelease" => $params["prerelease"],
             "network" => $params["network"],
+            "buildonly" => $params["buildonly"],
             "package" => $found["package"]
         ]);
         $db->set($object);

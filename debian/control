@@ -14,6 +14,7 @@ Depends: openmediavault (>= 8.0),
          adduser,
          apt-utils,
          ca-certificates,
+         curl,
          debian-archive-keyring,
          dpkg-dev,
          git,
@@ -25,11 +26,12 @@ Depends: openmediavault (>= 8.0),
          ${misc:Depends}
 Description: Install plugins from their Git repositories.
  Add an openmediavault plugin by the link to its Git repository. The
- newest version is read from the version tags, built on this system in a
- clean and isolated Debian, and offered on the Plugins page.
+ newest version is read from the version tags. The package attached to its
+ release is used, or it is built on this system in a clean and isolated
+ Debian. It is then offered on the Plugins page.
  .
  New versions are found by the normal update check of the system. They are
- built in the background and listed with all other updates.
+ prepared in the background and listed with all other updates.
  .
  Works with every public Git server. Plugins added this way are not
  reviewed by anybody and have full control over the system.

@@ -11,6 +11,7 @@
         "subdir": {"type": "string", "maxLength": 200, "pattern": "^([A-Za-z0-9_][A-Za-z0-9._\\/+-]*)?$", "required": true},
         "prerelease": {"type": "boolean", "required": true},
         "network": {"type": "boolean", "required": true},
+        "buildonly": {"type": "boolean", "required": true},
         "trust": {"type": "boolean"}
       }
     }

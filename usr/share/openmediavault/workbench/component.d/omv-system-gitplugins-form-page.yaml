@@ -35,6 +35,11 @@ data:
         hint: _("Also offer alpha, beta and other test versions.")
         value: false
       - type: checkbox
+        name: buildonly
+        label: _("Always build from source")
+        hint: _("Normally the ready-made package is used if the author has attached one to the release on GitHub, Gitea or Forgejo, and the plugin is only built on this system if there is none.")
+        value: false
+      - type: checkbox
         name: network
         label: _("Network access during the build")
         hint: _("Only needed for plugins that download something while they are built. The build can then also reach your local network.")

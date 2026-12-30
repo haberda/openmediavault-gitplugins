@@ -9,7 +9,8 @@
   update            check all repositories, build updates of installed plugins,
                     send an email about them (started after 'apt-get update')
   check [UUID...]   look for new versions
-  build UUID        build the newest version and add it to the package folder
+  build UUID        get the newest version, ready-made from its release or built
+                    here, and add it to the package folder
   install UUID      the same, then install it
   rollback UUID     install the version that was built before
   accept UUID       trust a version tag that points to another commit now
@@ -27,6 +28,7 @@ import email.policy
 import email.utils
 import fcntl
 import glob
+import hashlib
 import json
 import os
 import re
@@ -36,6 +38,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import xml.etree.ElementTree
 
 PLUGIN = "openmediavault-gitplugins"
@@ -59,6 +62,7 @@ CHROOT_DAYS = 14
 RETRY = 20 * 3600               # when a failed automatic build is tried again
 GIT_TIMEOUT = 60
 MB = 1 << 20
+MAX_PACKAGE = 200 * MB        # the largest ready-made package to download
 
 # Parts of openmediavault itself. A repository must not replace them.
 RESERVED = {"openmediavault-keyring", "openmediavault-salt"}
@@ -66,6 +70,7 @@ PACKAGE_RE = re.compile(r"openmediavault-[a-z0-9][a-z0-9.+-]*")
 URL_RE = re.compile(r"https?://[A-Za-z0-9.\[\]:-]+/[A-Za-z0-9._~/%+-]+")
 UUID_RE = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 VERSION_RE = re.compile(r"(\d+:)?\d[A-Za-z0-9.+~]*(-[A-Za-z0-9.+~]+)*")
+ASSET_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+~%-]*\.deb")
 TAG_RE = re.compile(r"(?:[A-Za-z][A-Za-z-]*[/-])?[vV]?(\d[A-Za-z0-9.+_%-]*)")
 
 
@@ -154,9 +159,10 @@ def is_prerelease(version):
 
 class Repo:
     def __init__(self, uuid="", url="", branch="", subdir="", prerelease=False,
-                 network=False, package="", **_):
+                 network=False, buildonly=False, package="", **_):
         self.uuid, self.url, self.branch, self.subdir = uuid, url, branch, subdir
         self.prerelease, self.network, self.package = prerelease, network, package
+        self.buildonly = buildonly
 
 
 def config_root():
@@ -167,7 +173,7 @@ def repos():
     result = []
     for node in config_root().iterfind("./services/gitplugins/repositories/repository"):
         value = {child.tag: child.text or "" for child in node}
-        for name in ("prerelease", "network"):
+        for name in ("prerelease", "network", "buildonly"):
             value[name] = value.get(name) == "1"
         if UUID_RE.fullmatch(value.get("uuid", "")):
             result.append(Repo(**value))
@@ -557,10 +563,14 @@ def codename():
     raise Error("The Debian release of this system is not known.")
 
 
+def architecture():
+    return subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
+
+
 def prepare_chroot():
     """A minimal Debian of the same release as this system, as an archive."""
     suite = codename()
-    arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
+    arch = architecture()
     path = "%s/chroot-%s-%s.tar.zst" % (BUILD, suite, arch)
     with contextlib.suppress(FileNotFoundError):
         if time.time() - os.stat(path).st_mtime < CHROOT_DAYS * 86400:
@@ -651,9 +661,149 @@ def source_name(repo, commit):
 
 
 def package_fields(path):
-    p = as_builder(["dpkg-deb", "-f", path, "Package", "Version", "Architecture"],
-                   stdout=subprocess.PIPE)
-    return paragraphs(p.stdout.decode(errors="replace"))[0]
+    p = as_builder(["dpkg-deb", "-f", path, "Package", "Version", "Architecture", "Pre-Depends",
+                    "Depends"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    found = paragraphs(p.stdout.decode(errors="replace"))
+    return {"package": "", "version": "", "architecture": "", **(found[0] if found else {})}
+
+
+######################################################################
+# Ready-made packages, attached to the release of a version tag
+
+
+class NoPackage(Exception):
+    """Why a ready-made package can not be used. Then it is built here."""
+
+
+def curl(url, *args, limit, timeout):
+    # An encrypted link must not lead to a download that is not encrypted.
+    protocols = "=https" if url.startswith("https:") else "=http,https"
+    p = as_builder(["curl", "-q", "--silent", "--show-error", "--fail", "--globoff", "--location",
+                    "--max-redirs", "5", "--proto", protocols, "--proto-redir", protocols,
+                    "--connect-timeout", "20", "--max-time", str(timeout),
+                    "--max-filesize", str(limit), *args, "--url", url],
+                   check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if p.returncode:
+        raise NoPackage(plain(p.stderr.decode(errors="replace")) or "The download failed.")
+    return p.stdout
+
+
+def release_urls(url, tag):
+    """(address that describes the release of a tag, address of its files).
+
+    GitHub, Gitea and Forgejo use the same scheme. The files are always taken
+    from the server and repository that the user has added, whatever address
+    the description gives."""
+    parts = urllib.parse.urlsplit(url)
+    path = re.sub(r"\.git$", "", parts.path.strip("/")).split("/")
+    if len(path) < 2 or not all(path):
+        return None
+    base = "%s://%s" % (parts.scheme, parts.netloc)
+    name = "/".join(path[-2:])
+    if parts.netloc.lower() in ("github.com", "www.github.com"):
+        api = "https://api.github.com"
+    else:
+        api = "/".join([base, *path[:-2], "api/v1"])
+    return ("%s/repos/%s/releases/tags/%s" % (api, name, urllib.parse.quote(tag, safe="")),
+            "%s/%s/releases/download/%s/" % (base, "/".join(path),
+                                             urllib.parse.quote(tag, safe="")))
+
+
+def release_files(release, package, arch):
+    """The files of a release that may be the package for this system, best
+    first. GitHub changes "~" in names, so the version is not compared here."""
+    result = []
+    for item in release.get("assets") or []:
+        name, size = item.get("name"), item.get("size")
+        if not isinstance(name, str) or not ASSET_RE.fullmatch(name) or not isinstance(size, int):
+            continue
+        if not re.match(re.escape(package) + r"([_.]|-v?\d)", name):
+            continue
+        kind = re.search(r"[_.-](all|amd64|arm64|armhf|armel|i386|riscv64|ppc64el|s390x)\.deb$",
+                         name)
+        if kind and kind.group(1) not in ("all", arch):
+            continue
+        digest = item.get("digest")     # only GitHub has it
+        digest = digest[7:] if isinstance(digest, str) and digest.startswith("sha256:") else None
+        result.append((kind is None, name, size, digest))
+    return [x[1:] for x in sorted(result, key=lambda x: x[:2])][:3]
+
+
+def check_download(path, available, arch, size, digest):
+    """Is this file the package that the tag promises? Returns its fields and
+    its checksum."""
+    data = as_builder(["cat", "--", path], stdout=subprocess.PIPE).stdout
+    checksum = hashlib.sha256(data).hexdigest()
+    if len(data) != size or digest not in (None, checksum):
+        raise NoPackage("it is damaged or incomplete")
+    del data
+    try:
+        fields = package_fields(path)
+        as_builder(["dpkg-deb", "-c", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except subprocess.CalledProcessError:
+        raise NoPackage("it is not a valid Debian package")
+    if fields["package"] != available["package"] or fields["version"] != available["version"]:
+        raise NoPackage("it contains %s %s instead of %s %s" % (
+            plain(fields["package"], 80) or "nothing", plain(fields["version"], 80),
+            available["package"], available["version"]))
+    if fields["architecture"] not in ("all", arch):
+        raise NoPackage("it is for %s systems" % plain(fields["architecture"], 80))
+    missing = missing_dependencies(", ".join(
+        fields[x] for x in ("pre-depends", "depends") if fields.get(x)))
+    if missing:
+        raise NoPackage("it needs packages that are not available here: " + missing)
+    return fields, checksum
+
+
+def download_package(repo, available):
+    """Get the package from the release of the tag. Returns its path in the
+    store and its checksum, or None if there is no suitable one."""
+    if not available["ref"].startswith("refs/tags/"):
+        return None
+    tag = available["ref"][len("refs/tags/"):]
+    urls = release_urls(repo.url, tag)
+    if not urls:
+        return None
+    say("Looking for a ready-made package in the release of %s ..." % tag)
+    arch = architecture()
+    try:
+        release = json.loads(curl(urls[0], limit=5 * MB, timeout=60))
+        if not isinstance(release, dict) or release.get("draft") \
+                or release.get("tag_name") != tag:
+            raise NoPackage("The release does not belong to this tag.")
+        files = release_files(release, available["package"], arch)
+    except (NoPackage, ValueError, AttributeError) as e:
+        # Most servers answer 404 if there is no release.
+        if isinstance(e, NoPackage) and " 404" not in str(e):
+            say("The release can not be read: %s" % e)
+        files = []
+    work = "%s/work-%s" % (BUILD, repo.uuid)
+    for name, size, digest in files:
+        try:
+            if size > MAX_PACKAGE:
+                raise NoPackage("it is larger than %d MB" % (MAX_PACKAGE // MB))
+            need_space(BUILD, 3 * size + 100 * MB)
+            shutil.rmtree(work, ignore_errors=True)
+            shutil.rmtree(BUILD + "/tmp", ignore_errors=True)
+            as_builder(["mkdir", work, BUILD + "/tmp"])     # dpkg-deb needs TMPDIR
+            say("Downloading %s (%d KB) ..." % (name, (size + 1023) // 1024))
+            path = work + "/package.deb"
+            curl(urls[1] + urllib.parse.quote(name), "--output", path, limit=MAX_PACKAGE,
+                 timeout=1800)
+            fields, checksum = check_download(path, available, arch, size, digest)
+            say("SHA-256: " + checksum)
+            return keep_package(repo, path, fields), checksum
+        except NoPackage as e:
+            say("%s is not used: %s" % (name, e))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+            shutil.rmtree(BUILD + "/tmp", ignore_errors=True)
+    say("There is no suitable ready-made package, so it is built here.")
+    return None
+
+
+######################################################################
+# Building in the sandbox
 
 
 def build_package(repo, available):
@@ -786,7 +936,7 @@ def built_item(state, version, commit=None):
 
 
 def do_build(repo, again=False):
-    """Check, build the newest version if needed and offer it to apt."""
+    """Check, get the newest version if needed and offer it to apt."""
     say("Looking for the newest version ...")
     state = check(repo)
     if state["error"]:
@@ -796,14 +946,18 @@ def do_build(repo, again=False):
         raise Blocked("The tag of version %s points to another commit than before. See Details, "
                       "then use 'Accept changed version' if that is right." % available["version"])
     item = built_item(state, available["version"], available["commit"])
+    if item and repo.buildonly and item.get("origin") == "release":
+        item = None
     if item and not again and os.path.exists("%s/%s/%s" % (STORE, repo.uuid, item["file"])):
-        say("%s %s is built already." % (available["package"], available["version"]))
+        say("%s %s is here already." % (available["package"], available["version"]))
     else:
-        path = build_package(repo, available)
+        found = None if repo.buildonly else download_package(repo, available)
+        path, checksum = found or (build_package(repo, available), None)
         state = load(repo.uuid)
         item = {"version": available["version"], "commit": available["commit"],
                 "ref": available["ref"], "file": os.path.basename(path),
-                "built": int(time.time())}
+                "built": int(time.time()), "origin": "release" if found else "build",
+                "sha256": checksum}
         built = [item] + [x for x in state.get("built", []) if x["version"] != item["version"]]
         for old in built[KEEP:]:
             with contextlib.suppress(FileNotFoundError):
@@ -983,7 +1137,7 @@ def news(repo, state):
     elif (state.get("job") or {}).get("result") == "failed" \
             and state["job"].get("commit") == available["commit"]:
         key = "failed " + available["commit"]
-        text = "version %s could not be built: %s" % (version, state["job"]["message"])
+        text = "version %s could not be prepared: %s" % (version, state["job"]["message"])
     else:
         key = "available " + version
         text = "version %s is available under System > Git Plugins (installed: %s)" \
@@ -1076,7 +1230,7 @@ def row(repo):
     elif installed == version and (built_item(state, version) or available)["commit"] \
             != available["commit"]:
         status = "failed" if failed else "update"
-        notes.append("The installed version was built from another commit.")
+        notes.append("The installed version is from another commit.")
     else:
         status = "ok"
         if installed and newer(installed, version):
@@ -1084,11 +1238,17 @@ def row(repo):
         elif failed:
             status = "failed"
     target = rollback_target(state, installed)
+
+    def origin(version, commit=None):
+        item = built_item(state, version, commit)
+        return item.get("origin", "build") if item else ""
     return {
         "uuid": repo.uuid, "url": repo.url, "package": repo.package,
         "summary": available.get("summary", ""), "track": repo.branch or
         ("releases and pre-releases" if repo.prerelease else "releases"),
         "installed": installed, "available": version,
+        "installedorigin": origin(installed),
+        "availableorigin": origin(version, available.get("commit")),
         "prerelease": available.get("prerelease", False), "status": status,
         "caninstall": status in ("new", "ready", "update", "updateready", "failed", "skipped"),
         "canbuild": bool(version) and status not in ("busy", "error", "changed"),
@@ -1110,9 +1270,11 @@ def details(repo):
             out.append("%-20s %s" % (name + ":", value))
 
     def built(item):
-        return "%s (commit %s, built %s)" % (
+        text = "%s (commit %s, %s %s)" % (
             item["version"], item["commit"][:12],
+            "downloaded from the release" if item.get("origin") == "release" else "built here",
             time.strftime("%Y-%m-%d %H:%M", time.localtime(item["built"])))
+        return text + ("\n%-20s SHA-256 %s" % ("", item["sha256"]) if item.get("sha256") else "")
     field("Repository", repo.url)
     field("Folder", repo.subdir)
     field("Homepage", a.get("homepage"))
