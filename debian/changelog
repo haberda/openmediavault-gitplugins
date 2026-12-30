@@ -1,3 +1,11 @@
+openmediavault-gitplugins (0.2.2) unstable; urgency=medium
+
+  * The repository of this plugin is in the list from the start, so that it
+    gets updates. It is added once, also by an update from an older version,
+    and stays away if it is removed.
+
+ -- openmediavault-gitplugins contributors <haberda@users.noreply.github.com>  Wed, 30 Dec 2026 15:00:00 -0800
+
 openmediavault-gitplugins (0.2.1) unstable; urgency=medium
 
   * This plugin can be added to its own list and then updates itself. Its

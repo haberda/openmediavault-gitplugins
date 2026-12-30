@@ -7,6 +7,7 @@ set -e
 
 BASE=/var/lib/openmediavault-gitplugins
 BUILDER=omv-gitplugins
+OWN_URL=https://github.com/haberda/openmediavault-gitplugins
 
 # A free range of 65536 user or group ids, as the build user needs them to run
 # a Debian system of its own.
@@ -41,6 +42,18 @@ case "$1" in
         install -d -m 0700 "${BASE}/state"
         install -d -m 0755 -o "${BUILDER}" -g "${BUILDER}" "${BASE}/build"
         install -d -m 0750 /var/log/openmediavault-gitplugins
+
+        # Follow the repository of this plugin, so that it gets updates. Only
+        # once: whoever removes it from the list does not want it back.
+        if [ ! -e "${BASE}/.own-repository-added" ]; then
+            if ! omv_config_exists "/config/services/gitplugins/repositories/repository[package='openmediavault-gitplugins']"; then
+                # Not with omv-confdbadm: it fails if the list is empty.
+                omv_config_add_node_data "/config/services/gitplugins/repositories" "repository" \
+                    "<uuid>$(omv_uuid)</uuid><url>${OWN_URL}</url><branch></branch><subdir></subdir><prerelease>0</prerelease><network>0</network><buildonly>0</buildonly><package>openmediavault-gitplugins</package>"
+            fi
+            touch "${BASE}/.own-repository-added"
+        fi
+
         # Without an index 'apt-get update' would complain.
         /usr/sbin/omv-gitplugins index
     ;;

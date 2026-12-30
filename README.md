@@ -50,8 +50,10 @@ listed under **System > Update Management** a minute or so later, and
 Under *Settings* you can turn off the automatic downloads and builds, or the check. Emails
 about new versions are turned on under **System > Notification**.
 
-This plugin can update itself in the same way: add
-`https://github.com/haberda/openmediavault-gitplugins` to the list.
+This plugin updates itself in the same way: its own repository is in the list
+from the start. If you remove it there, it stays removed, and the plugin gets no
+more updates until you add
+`https://github.com/haberda/openmediavault-gitplugins` again.
 
 A version is not built by itself if its tag suddenly points to another commit,
 or if you went back from it to an older one. For a changed tag, look at the

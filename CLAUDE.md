@@ -27,6 +27,7 @@ Git repositories. User documentation is in `README.md`.
 | `usr/share/openmediavault/workbench/` | Pages (YAML) |
 | `tests/test_gitplugins.py` | Unit tests |
 | `tests/vm/updates.sh` | Life of a small plugin on a real OMV. Only for a throwaway VM |
+| `tests/vm/own-repository.sh` | The entry of this plugin in its own list, with old and new packages. Only for a throwaway VM |
 
 Data in `/var/lib/openmediavault-gitplugins`: `repo/` (the source of apt),
 `store/<uuid>/` (the last versions), `state/<uuid>.json`, `build/` (belongs to
@@ -50,6 +51,9 @@ the build user: `git/`, the Debian to build in). Logs of the last job:
 - A download never makes a version fail: any problem leads to a build. It is not
   repeated for a version that is here already, so a file that is replaced later
   is not picked up by itself.
+- `postinst` adds this repository to the list once and remembers that in
+  `.own-repository-added` in the data folder. A version check would not do: going
+  back to an older version and updating again would bring a removed entry back.
 - This plugin is also built and installed by itself. What the unit tests need
   has to be in `Build-Depends`, because the clean Debian has nothing else;
   `build.sh` does not show what is missing. A job goes on while the package below
