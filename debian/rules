@@ -1,0 +1,11 @@
+#!/usr/bin/make -f
+
+%:
+	dh $@
+
+override_dh_auto_test:
+	python3 -m unittest discover -s tests
+
+# Started after an update of the package lists, never by the package.
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start

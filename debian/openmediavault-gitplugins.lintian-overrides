@@ -1,0 +1,2 @@
+# Offering the built plugins to apt is what this package is for.
+openmediavault-gitplugins: package-installs-apt-sources *

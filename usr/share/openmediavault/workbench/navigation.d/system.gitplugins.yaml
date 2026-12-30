@@ -1,0 +1,12 @@
+# This file is part of openmediavault-gitplugins.
+#
+# @license   MIT, see /usr/share/doc/openmediavault-gitplugins/copyright
+# @copyright Copyright (c) 2026 openmediavault-gitplugins contributors
+version: "1.0"
+type: navigation-item
+data:
+  path: "system.gitplugins"
+  position: 81
+  text: _("Git Plugins")
+  icon: "mdi:source-branch"
+  url: "/system/gitplugins"

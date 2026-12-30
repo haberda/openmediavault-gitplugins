@@ -1,0 +1,10 @@
+# This file is part of openmediavault-gitplugins.
+#
+# @license   MIT, see /usr/share/doc/openmediavault-gitplugins/copyright
+# @copyright Copyright (c) 2026 openmediavault-gitplugins contributors
+version: "1.0"
+type: route
+data:
+  url: "/system/gitplugins"
+  title: _("Git Plugins")
+  component: omv-system-gitplugins-datatable-page

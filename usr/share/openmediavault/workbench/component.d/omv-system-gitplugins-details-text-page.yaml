@@ -1,0 +1,21 @@
+# This file is part of openmediavault-gitplugins.
+#
+# @license   MIT, see /usr/share/doc/openmediavault-gitplugins/copyright
+# @copyright Copyright (c) 2026 openmediavault-gitplugins contributors
+version: "1.0"
+type: component
+data:
+  name: omv-system-gitplugins-details-text-page
+  type: textPage
+  config:
+    hasReloadButton: true
+    hasCopyToClipboardButton: true
+    request:
+      service: GitPlugins
+      get:
+        method: getDetails
+        params:
+          uuid: "{{ _routeParams.uuid }}"
+    buttons:
+      - template: back
+        url: "/system/gitplugins"

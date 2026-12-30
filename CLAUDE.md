@@ -1,0 +1,53 @@
+# openmediavault-gitplugins
+
+Plugin for openmediavault 8 that builds and installs other plugins from their
+Git repositories. User documentation is in `README.md`.
+
+## Working rules
+
+- Commit tested work locally on `main`; **ask before pushing**.
+- The repository is meant to become public: no private hostnames, addresses or
+  email addresses in code, documentation or defaults.
+- Everything that comes from a repository is untrusted until the user installs
+  it. Git, `dpkg-source`, `sbuild` and every read below `build/` run as the user
+  `omv-gitplugins`, never as root (`as_builder`).
+- Text from a repository goes through `plain()` before the web interface shows
+  it in a table, because OMV evaluates templates in it.
+- Every user-visible change gets a line in `debian/changelog`; update
+  `README.md` when behaviour changes.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `usr/sbin/omv-gitplugins` | Python 3, standard library only. Does everything |
+| `usr/share/openmediavault/engined/rpc/gitplugins.inc` | RPC service `GitPlugins`: the list in the configuration database, starts the tool |
+| `usr/share/openmediavault/engined/module/gitplugins.inc` | Only adds the switch to System > Notification |
+| `etc/apt/update-post-invoke-success.d/` | Starts `omv-gitplugins-update.service` after `apt-get update` |
+| `usr/share/openmediavault/workbench/` | Pages (YAML) |
+| `tests/test_gitplugins.py` | Unit tests |
+| `tests/vm/updates.sh` | Life of a small plugin on a real OMV. Only for a throwaway VM |
+
+Data in `/var/lib/openmediavault-gitplugins`: `repo/` (the source of apt),
+`store/<uuid>/` (the last versions), `state/<uuid>.json`, `build/` (belongs to
+the build user: `git/`, the Debian to build in). Logs of the last job:
+`/var/log/openmediavault-gitplugins/<uuid>.log`.
+
+## Facts the code relies on
+
+- Jobs run in units `omv-gitplugins-job-<uuid>`, because installing a plugin
+  restarts omv-engined, and closing the page must not stop a build.
+- A build can not run inside the hook of `apt-get update`: it takes too long and
+  apt holds its lock. The hook starts a unit; `OMV_GITPLUGINS_REFRESH` stops the
+  hook from starting it again when the tool refreshes its own source.
+- OMV pins local package folders to 995, so a package here wins over other
+  sources, but is never a downgrade by itself. That is why the name of the
+  package is stored when the repository is added.
+- `/tmp` is a small tmpfs on OMV. sbuild unpacks a whole Debian, so `TMPDIR`
+  points to the system disk.
+- debhelper compat 14 exists only in backports; the Debian to build in has it.
+- `dpkg-source` refuses a version like 1.2-1 without an upstream archive. Plugins
+  rarely notice, as they are built with `dpkg-buildpackage -b`. `export_source`
+  makes one.
+- In YAML, `_("a: b")` without quotes around it is an error, because of the
+  colon. OMV then shows none of the plugin's pages.

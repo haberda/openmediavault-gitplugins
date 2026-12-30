@@ -1,0 +1,35 @@
+Source: openmediavault-gitplugins
+Section: net
+XB-Plugin-Section: administration
+Priority: optional
+Maintainer: openmediavault-gitplugins contributors <haberda@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), python3, python3-yaml
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+Homepage: https://github.com/haberda/openmediavault-gitplugins
+
+Package: openmediavault-gitplugins
+Architecture: all
+Depends: openmediavault (>= 8.0),
+         adduser,
+         apt-utils,
+         ca-certificates,
+         debian-archive-keyring,
+         dpkg-dev,
+         git,
+         mmdebstrap,
+         python3,
+         sbuild,
+         uidmap,
+         zstd,
+         ${misc:Depends}
+Description: Install plugins from their Git repositories.
+ Add an openmediavault plugin by the link to its Git repository. The
+ newest version is read from the version tags, built on this system in a
+ clean and isolated Debian, and offered on the Plugins page.
+ .
+ New versions are found by the normal update check of the system. They are
+ built in the background and listed with all other updates.
+ .
+ Works with every public Git server. Plugins added this way are not
+ reviewed by anybody and have full control over the system.

@@ -1,0 +1,15 @@
+#!/bin/sh
+
+set -e
+
+case "$1" in
+    remove)
+        # A build that is still running has nobody to give its result to.
+        systemctl stop 'omv-gitplugins-job-*.service' omv-gitplugins-update.service \
+            >/dev/null 2>&1 || :
+    ;;
+esac
+
+#DEBHELPER#
+
+exit 0

@@ -1,0 +1,59 @@
+#!/bin/sh
+
+set -e
+
+. /etc/default/openmediavault
+. /usr/share/openmediavault/scripts/helper-functions
+
+BASE=/var/lib/openmediavault-gitplugins
+BUILDER=omv-gitplugins
+
+# A free range of 65536 user or group ids, as the build user needs them to run
+# a Debian system of its own.
+free_ids() {
+    awk -F: '$2 + $3 > top { top = $2 + $3 } END { print (top > 100000 ? top : 100000) }' "$1"
+}
+
+case "$1" in
+    configure)
+        # Activate package triggers.
+        dpkg-trigger update-workbench
+
+        # Initialize the configuration database.
+        echo "Updating configuration database ..."
+        omv-confdbadm create "conf.service.gitplugins"
+
+        if ! getent passwd "${BUILDER}" >/dev/null; then
+            adduser --system --group --no-create-home --home "${BASE}/build" \
+                --shell /usr/sbin/nologin --quiet "${BUILDER}"
+        fi
+        touch /etc/subuid /etc/subgid
+        if ! grep -q "^${BUILDER}:" /etc/subuid; then
+            first=$(free_ids /etc/subuid)
+            usermod --add-subuids "${first}-$((first + 65535))" "${BUILDER}"
+        fi
+        if ! grep -q "^${BUILDER}:" /etc/subgid; then
+            first=$(free_ids /etc/subgid)
+            usermod --add-subgids "${first}-$((first + 65535))" "${BUILDER}"
+        fi
+
+        install -d -m 0755 "${BASE}" "${BASE}/repo" "${BASE}/store"
+        install -d -m 0700 "${BASE}/state"
+        install -d -m 0755 -o "${BUILDER}" -g "${BUILDER}" "${BASE}/build"
+        install -d -m 0750 /var/log/openmediavault-gitplugins
+        # Without an index 'apt-get update' would complain.
+        /usr/sbin/omv-gitplugins index
+    ;;
+
+    abort-upgrade|abort-remove|abort-deconfigure)
+    ;;
+
+    *)
+        echo "postinst called with unknown argument" >&2
+        exit 1
+    ;;
+esac
+
+#DEBHELPER#
+
+exit 0

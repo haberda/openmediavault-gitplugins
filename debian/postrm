@@ -1,0 +1,32 @@
+#!/bin/sh
+
+set -e
+
+BUILDER=omv-gitplugins
+
+case "$1" in
+    purge)
+        dpkg-trigger update-workbench || :
+        if [ -r /usr/share/openmediavault/scripts/helper-functions ]; then
+            . /etc/default/openmediavault
+            . /usr/share/openmediavault/scripts/helper-functions
+            omv_config_delete "/config/services/gitplugins"
+        fi
+        # The plugins that were installed stay installed.
+        rm -rf /var/lib/openmediavault-gitplugins /var/log/openmediavault-gitplugins
+        if getent passwd "${BUILDER}" >/dev/null; then
+            userdel "${BUILDER}" >/dev/null 2>&1 || :
+        fi
+        if getent group "${BUILDER}" >/dev/null; then
+            groupdel "${BUILDER}" >/dev/null 2>&1 || :
+        fi
+    ;;
+
+    remove)
+        dpkg-trigger update-workbench || :
+    ;;
+esac
+
+#DEBHELPER#
+
+exit 0

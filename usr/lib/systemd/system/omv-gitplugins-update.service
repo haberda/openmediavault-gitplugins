@@ -1,0 +1,16 @@
+# This file is part of openmediavault-gitplugins.
+#
+# @license   MIT, see /usr/share/doc/openmediavault-gitplugins/copyright
+# @copyright Copyright (c) 2026 openmediavault-gitplugins contributors
+[Unit]
+Description=Look for updates of openmediavault plugins from git repositories
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/default/openmediavault-gitplugins
+ExecStart=/usr/sbin/omv-gitplugins update
+# Stopped when the package is removed: not a failure.
+SuccessExitStatus=SIGTERM
+Nice=10

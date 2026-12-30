@@ -1,0 +1,308 @@
+# This file is part of openmediavault-gitplugins.
+#
+# @license   MIT, see /usr/share/doc/openmediavault-gitplugins/copyright
+# @copyright Copyright (c) 2026 openmediavault-gitplugins contributors
+version: "1.0"
+type: component
+data:
+  name: omv-system-gitplugins-datatable-page
+  type: datatablePage
+  config:
+    autoReload: 10000
+    hasSearchField: true
+    stateId: 0f2f3c1e-6a0b-4b0e-9a51-6f5d7f0f6a01
+    rowId: uuid
+    selectionType: single
+    hints:
+      - type: info
+        text: _("Add openmediavault plugins by the link to their Git repository. Install builds the newest version on this system and installs it. New versions of installed plugins are then listed under System > Update Management.")
+        dismissible: true
+        stateId: 0f2f3c1e-6a0b-4b0e-9a51-6f5d7f0f6a02
+    sorters:
+      - dir: asc
+        prop: package
+    store:
+      proxy:
+        service: GitPlugins
+        get:
+          method: getList
+    columns:
+      - name: _("Plugin")
+        prop: package
+        flexGrow: 5
+        minWidth: 220
+        sortable: true
+        cellTemplateName: template
+        cellTemplateConfig: '<b>{{ package }}</b><br><span class="omv-color-hint">{{ summary }}</span>'
+      - name: _("Status")
+        prop: status
+        flexGrow: 3
+        minWidth: 175
+        sortable: true
+        cellTemplateName: chip
+        cellTemplateConfig:
+          map:
+            ok:
+              value: _("Up to date")
+              class: omv-background-color-pair-success
+            new:
+              value: _("Not installed")
+              class: omv-background-color-pair-gray
+            ready:
+              value: _("Ready to install")
+              class: omv-background-color-pair-info
+            update:
+              value: _("Update available")
+              class: omv-background-color-pair-orange
+            updateready:
+              value: _("Update ready")
+              class: omv-background-color-pair-orange
+            skipped:
+              value: _("Update skipped")
+              class: omv-background-color-pair-gray
+            busy:
+              value: _("Working ...")
+              class: omv-background-color-pair-blue
+            changed:
+              value: _("Tag changed")
+              class: omv-background-color-pair-error
+            failed:
+              value: _("Failed")
+              class: omv-background-color-pair-error
+            error:
+              value: _("Error")
+              class: omv-background-color-pair-error
+            unchecked:
+              value: _("Not checked")
+              class: omv-background-color-pair-gray
+      - name: _("Installed")
+        prop: installed
+        flexGrow: 2
+        minWidth: 155
+        sortable: true
+        cellTemplateName: template
+        cellTemplateConfig: '{{ installed or "-" }}'
+      - name: _("Newest")
+        prop: available
+        flexGrow: 2
+        minWidth: 155
+        sortable: true
+        cellTemplateName: template
+        cellTemplateConfig: '{{ available or "-" }}{% if prerelease %}<br><span class="omv-color-warning">Pre-release</span>{% endif %}'
+      - name: _("Link")
+        prop: url
+        flexGrow: 5
+        hidden: true
+        sortable: true
+      - name: _("Follows")
+        prop: track
+        flexGrow: 2
+        hidden: true
+        sortable: true
+      - name: _("Last check")
+        prop: checked
+        flexGrow: 2
+        minWidth: 126
+        sortable: true
+        cellTemplateName: localeDateTime
+      - name: _("Notes")
+        prop: notes
+        flexGrow: 5
+        minWidth: 160
+        cellClass: omv-text-wrap
+    actions:
+      - type: iconButton
+        icon: add
+        tooltip: _("Add")
+        execute:
+          type: url
+          url: "/system/gitplugins/create"
+      - type: iconButton
+        icon: edit
+        tooltip: _("Edit")
+        enabledConstraints:
+          minSelected: 1
+          maxSelected: 1
+        execute:
+          type: url
+          url: "/system/gitplugins/edit/{{ _selected[0].uuid }}"
+      - type: iconButton
+        icon: mdi:magnify
+        tooltip: _("Check for new versions")
+        execute:
+          type: taskDialog
+          taskDialog:
+            config:
+              title: _("Check for new versions")
+              startOnInit: true
+              buttons:
+                start:
+                  hidden: true
+                stop:
+                  hidden: true
+              request:
+                service: GitPlugins
+                method: check
+      - type: iconButton
+        icon: mdi:download
+        tooltip: _("Install or update")
+        enabledConstraints:
+          minSelected: 1
+          maxSelected: 1
+          constraint:
+            - operator: truthy
+              arg0:
+                prop: caninstall
+        confirmationDialogConfig:
+          template: confirmation-critical
+          message: _("Do you really want to install {{ _selected[0].package }} {{ _selected[0].available }} from {{ _selected[0].url }}? The plugin will have full control over this system. The changes are listed under Details.")
+        execute:
+          type: taskDialog
+          taskDialog:
+            config:
+              title: _("Install plugin")
+              startOnInit: true
+              uninterruptible: true
+              successOnConnectionLoss: true
+              autoScroll: true
+              buttons:
+                start:
+                  hidden: true
+              request:
+                service: GitPlugins
+                method: install
+                params:
+                  uuid: "{{ _selected[0].uuid }}"
+                maxRetries: 10
+            successUrl: /reload
+      - type: iconButton
+        icon: mdi:package-variant-closed
+        tooltip: _("Build only, to install it under System > Plugins")
+        enabledConstraints:
+          minSelected: 1
+          maxSelected: 1
+          constraint:
+            - operator: truthy
+              arg0:
+                prop: canbuild
+        execute:
+          type: taskDialog
+          taskDialog:
+            config:
+              title: _("Build plugin")
+              startOnInit: true
+              autoScroll: true
+              buttons:
+                start:
+                  hidden: true
+                stop:
+                  text: _("Close (the build continues)")
+              request:
+                service: GitPlugins
+                method: build
+                params:
+                  uuid: "{{ _selected[0].uuid }}"
+      - type: iconButton
+        icon: mdi:information-outline
+        tooltip: _("Details and changes")
+        enabledConstraints:
+          minSelected: 1
+          maxSelected: 1
+        execute:
+          type: url
+          url: "/system/gitplugins/details/{{ _selected[0].uuid }}"
+      - type: iconButton
+        icon: mdi:text-box-outline
+        tooltip: _("Log of the last build")
+        enabledConstraints:
+          minSelected: 1
+          maxSelected: 1
+          constraint:
+            - operator: truthy
+              arg0:
+                prop: haslog
+        execute:
+          type: url
+          url: "/system/gitplugins/log/{{ _selected[0].uuid }}"
+      - type: iconButton
+        icon: mdi:undo-variant
+        tooltip: _("Go back to the previous version")
+        enabledConstraints:
+          minSelected: 1
+          maxSelected: 1
+          constraint:
+            - operator: notEmpty
+              arg0:
+                prop: rollback
+            - operator: falsy
+              arg0:
+                prop: busy
+        confirmationDialogConfig:
+          template: confirmation-danger
+          message: _("Do you really want to go back to {{ _selected[0].package }} {{ _selected[0].rollback }}? An older version may not understand settings that a newer one has changed.")
+        execute:
+          type: taskDialog
+          taskDialog:
+            config:
+              title: _("Go back to the previous version")
+              startOnInit: true
+              uninterruptible: true
+              successOnConnectionLoss: true
+              autoScroll: true
+              buttons:
+                start:
+                  hidden: true
+              request:
+                service: GitPlugins
+                method: rollback
+                params:
+                  uuid: "{{ _selected[0].uuid }}"
+                maxRetries: 10
+            successUrl: /reload
+      - type: iconButton
+        icon: mdi:shield-check-outline
+        tooltip: _("Accept changed version")
+        enabledConstraints:
+          minSelected: 1
+          maxSelected: 1
+          constraint:
+            - operator: truthy
+              arg0:
+                prop: canaccept
+        confirmationDialogConfig:
+          template: confirmation-danger
+          message: _("The author moved the tag of version {{ _selected[0].available }} to another commit after it was built here. That is unusual, and could mean that somebody else changed the repository. Accept the new commit?")
+        execute:
+          type: request
+          request:
+            service: GitPlugins
+            method: accept
+            params:
+              uuid: "{{ _selected[0].uuid }}"
+      - type: iconButton
+        icon: mdi:cog
+        tooltip: _("Settings")
+        execute:
+          type: url
+          url: "/system/gitplugins/settings"
+      - type: iconButton
+        icon: delete
+        tooltip: _("Remove from the list")
+        enabledConstraints:
+          minSelected: 1
+          maxSelected: 1
+          constraint:
+            - operator: falsy
+              arg0:
+                prop: busy
+        confirmationDialogConfig:
+          template: confirmation
+          message: _("Do you really want to remove {{ _selected[0].package }} from the list? If the plugin is installed it stays installed, but it gets no more updates from this repository. Uninstall it under System > Plugins.")
+        execute:
+          type: request
+          request:
+            service: GitPlugins
+            method: delete
+            params:
+              uuid: "{{ _selected[0].uuid }}"
+            progressMessage: _("Removing the repository ...")

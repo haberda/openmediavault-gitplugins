@@ -1,0 +1,5 @@
+etc/apt/*                                 etc/apt
+usr/lib/systemd/system/*                  usr/lib/systemd/system
+usr/sbin/*                                usr/sbin
+usr/share/openmediavault/*                usr/share/openmediavault
+usr/share/openmediavault-gitplugins/*     usr/share/openmediavault-gitplugins

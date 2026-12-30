@@ -1,0 +1,45 @@
+# This file is part of openmediavault-gitplugins.
+#
+# @license   MIT, see /usr/share/doc/openmediavault-gitplugins/copyright
+# @copyright Copyright (c) 2026 openmediavault-gitplugins contributors
+version: "1.0"
+type: component
+data:
+  name: omv-system-gitplugins-settings-form-page
+  type: formPage
+  config:
+    request:
+      service: GitPlugins
+      get:
+        method: getSettings
+      post:
+        method: setSettings
+    fields:
+      - type: checkbox
+        name: autocheck
+        label: _("Look for new versions with every update check")
+        hint: _("Whenever the system updates its package lists, which it does daily, the repositories are checked as well.")
+        value: true
+      - type: checkbox
+        name: autobuild
+        label: _("Build new versions of installed plugins automatically")
+        hint: _("They are then listed under System > Update Management like all other updates, and installed together with them. Without this, use the Install or update button in the list.")
+        value: true
+        modifiers:
+          - type: disabled
+            constraint:
+              operator: falsy
+              arg0:
+                prop: autocheck
+      - type: hint
+        hintType: info
+        text: _("Emails about new versions can be turned on under System > Notification.")
+    buttons:
+      - template: submit
+        execute:
+          type: url
+          url: "/system/gitplugins"
+      - template: cancel
+        execute:
+          type: url
+          url: "/system/gitplugins"

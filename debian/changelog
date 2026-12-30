@@ -1,0 +1,9 @@
+openmediavault-gitplugins (0.1.0) unstable; urgency=medium
+
+  * First version: add plugins by the link to their Git repository, build
+    them in an isolated Debian, install them, and find updates together with
+    the update check of the system.
+  * Pre-releases, a branch instead of released versions, plugins in a folder
+    of a repository, going back to the previous version, and emails.
+
+ -- openmediavault-gitplugins contributors <haberda@users.noreply.github.com>  Wed, 30 Dec 2026 12:00:00 -0800

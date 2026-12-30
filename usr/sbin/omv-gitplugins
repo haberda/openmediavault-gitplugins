@@ -1,0 +1,1244 @@
+#!/usr/bin/python3
+#
+# This file is part of openmediavault-gitplugins.
+#
+# @license   MIT, see /usr/share/doc/openmediavault-gitplugins/copyright
+# @copyright Copyright (c) 2026 openmediavault-gitplugins contributors
+"""Install openmediavault plugins from their git repositories.
+
+  update            check all repositories, build updates of installed plugins,
+                    send an email about them (started after 'apt-get update')
+  check [UUID...]   look for new versions
+  build UUID        build the newest version and add it to the package folder
+  install UUID      the same, then install it
+  rollback UUID     install the version that was built before
+  accept UUID       trust a version tag that points to another commit now
+  forget UUID       drop the packages and the state of a repository
+  run ACTION UUID   run build, install or rollback as a unit and follow its log
+  list | details UUID | log UUID | probe URL     used by the web interface
+  index             write the index of the package folder
+"""
+
+import argparse
+import contextlib
+import datetime
+import email.message
+import email.policy
+import email.utils
+import fcntl
+import glob
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree
+
+PLUGIN = "openmediavault-gitplugins"
+CONFIG = "/etc/openmediavault/config.xml"
+BASE = "/var/lib/" + PLUGIN
+REPO = BASE + "/repo"           # the package folder, a source of apt
+STORE = BASE + "/store"         # packages of older versions, to go back to
+STATE = BASE + "/state"
+BUILD = BASE + "/build"         # everything here belongs to the build user
+LOGS = "/var/log/" + PLUGIN
+LOCK = "/run/omv-gitplugins.lock"
+SOURCES = "/etc/apt/sources.list.d/%s.list" % PLUGIN
+SBUILD_CONFIG = "/usr/share/%s/sbuild.conf" % PLUGIN
+USER = "omv-gitplugins"
+SENDMAIL = "/usr/sbin/sendmail"
+MIRROR = os.environ.get("GITPLUGINS_MIRROR", "http://deb.debian.org/debian")
+SECURITY_MIRROR = os.environ.get(
+    "GITPLUGINS_SECURITY_MIRROR", "http://deb.debian.org/debian-security")
+KEEP = 3                        # built versions to keep
+CHROOT_DAYS = 14
+RETRY = 20 * 3600               # when a failed automatic build is tried again
+GIT_TIMEOUT = 60
+MB = 1 << 20
+
+# Parts of openmediavault itself. A repository must not replace them.
+RESERVED = {"openmediavault-keyring", "openmediavault-salt"}
+PACKAGE_RE = re.compile(r"openmediavault-[a-z0-9][a-z0-9.+-]*")
+URL_RE = re.compile(r"https?://[A-Za-z0-9.\[\]:-]+/[A-Za-z0-9._~/%+-]+")
+UUID_RE = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+VERSION_RE = re.compile(r"(\d+:)?\d[A-Za-z0-9.+~]*(-[A-Za-z0-9.+~]+)*")
+TAG_RE = re.compile(r"(?:[A-Za-z][A-Za-z-]*[/-])?[vV]?(\d[A-Za-z0-9.+_%-]*)")
+
+
+class Error(Exception):
+    """A problem to show to the user."""
+
+
+class Blocked(Error):
+    """An update that needs a decision first."""
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+######################################################################
+# Versions
+
+
+def _order(char):
+    if char == "~":
+        return -1
+    if char.isalpha():
+        return ord(char)
+    return ord(char) + 256
+
+
+def _compare_part(a, b):
+    while a or b:
+        ta, tb = re.match(r"\D*", a).group(), re.match(r"\D*", b).group()
+        a, b = a[len(ta):], b[len(tb):]
+        for i in range(max(len(ta), len(tb))):
+            x = _order(ta[i]) if i < len(ta) else 0
+            y = _order(tb[i]) if i < len(tb) else 0
+            if x != y:
+                return -1 if x < y else 1
+        da, db = re.match(r"\d*", a).group(), re.match(r"\d*", b).group()
+        a, b = a[len(da):], b[len(db):]
+        x, y = int(da or 0), int(db or 0)
+        if x != y:
+            return -1 if x < y else 1
+    return 0
+
+
+def compare(a, b):
+    """Order of two Debian versions, as in 'dpkg --compare-versions'."""
+    def split(version):
+        epoch, colon, rest = version.partition(":")
+        if not colon:
+            epoch, rest = "0", version
+        upstream, _, revision = rest.rpartition("-")
+        return int(epoch), upstream or rest, revision if upstream else ""
+    (ea, ua, ra), (eb, ub, rb) = split(a), split(b)
+    if ea != eb:
+        return -1 if ea < eb else 1
+    return _compare_part(ua, ub) or _compare_part(ra, rb)
+
+
+def newer(a, b):
+    """Is version a newer than b? A missing version is older than any."""
+    return bool(a) and (not b or compare(a, b) > 0)
+
+
+def tag_version(tag):
+    """The version a tag stands for, or None.
+
+    Git does not allow "~" and ":" in tags. Debian writes "_" and "%" instead
+    (DEP-14); others write 1.0-rc1 or 1.0rc1 for what Debian calls 1.0~rc1."""
+    m = TAG_RE.fullmatch(tag)
+    if not m:
+        return None
+    version = m.group(1).replace("_", "~").replace("%", ":")
+    version = re.sub(r"(?<=[0-9])[-.]?(?=(?:alpha|beta|rc|pre|preview|dev)(?![a-z]))",
+                     "~", version, flags=re.I)
+    return version if VERSION_RE.fullmatch(version) else None
+
+
+def is_prerelease(version):
+    """1.0~rc1 is one, a rebuild such as 1.0~deb13u1 or 1.0~bpo13+1 is not."""
+    return bool(re.search(r"~(?!deb\d|bpo\d|ubuntu\d)", version))
+
+
+######################################################################
+# Settings and state
+
+
+class Repo:
+    def __init__(self, uuid="", url="", branch="", subdir="", prerelease=False,
+                 network=False, package="", **_):
+        self.uuid, self.url, self.branch, self.subdir = uuid, url, branch, subdir
+        self.prerelease, self.network, self.package = prerelease, network, package
+
+
+def config_root():
+    return xml.etree.ElementTree.parse(CONFIG).getroot()
+
+
+def repos():
+    result = []
+    for node in config_root().iterfind("./services/gitplugins/repositories/repository"):
+        value = {child.tag: child.text or "" for child in node}
+        for name in ("prerelease", "network"):
+            value[name] = value.get(name) == "1"
+        if UUID_RE.fullmatch(value.get("uuid", "")):
+            result.append(Repo(**value))
+    return result
+
+
+def find_repo(uuid):
+    for repo in repos():
+        if repo.uuid == uuid:
+            return repo
+    raise Error("The repository is not in the list any more.")
+
+
+def setting(name):
+    return config_root().findtext("./services/gitplugins/" + name, "1") == "1"
+
+
+def write_file(path, data, mode=0o644):
+    """Replace a file in one step, so that nobody reads half of it."""
+    if isinstance(data, str):
+        data = data.encode()
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".new-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fchmod(f.fileno(), mode)
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def load(uuid):
+    try:
+        with open("%s/%s.json" % (STATE, uuid)) as f:
+            return json.load(f)
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def save(uuid, state):
+    write_file("%s/%s.json" % (STATE, uuid), json.dumps(state, indent=1), 0o600)
+
+
+@contextlib.contextmanager
+def locked(quiet=False):
+    """One check or build at a time."""
+    with open(LOCK, "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if not quiet:
+                say("Waiting for another check or build to finish ...")
+            fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def installed_version(package):
+    if not package:
+        return ""
+    p = subprocess.run(["dpkg-query", "-W", "-f", "${db:Status-Status} ${Version}", package],
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    status, _, version = p.stdout.partition(" ")
+    return version if status == "installed" else ""
+
+
+######################################################################
+# Everything that touches the contents of a repository runs as the build user
+
+
+def clean_env(**more):
+    env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8", "HOME": BUILD,
+           "TMPDIR": BUILD + "/tmp"}
+    for name in ("http_proxy", "https_proxy", "no_proxy"):
+        if os.environ.get(name):
+            env[name] = os.environ[name]
+    env.update(more)
+    return env
+
+
+def as_builder(args, cwd=None, check=True, timeout=None, env=None, **kwargs):
+    who = {"user": USER, "group": USER, "extra_groups": []} if USER else {}
+    if "input" not in kwargs:
+        kwargs["stdin"] = subprocess.DEVNULL
+    return subprocess.run(args, cwd=cwd or BUILD, env=env or clean_env(), check=check,
+                          timeout=timeout, umask=0o022, **who, **kwargs)
+
+
+def git(*args, cwd=None, timeout=GIT_TIMEOUT):
+    env = clean_env(GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="/bin/true", GIT_CONFIG_NOSYSTEM="1",
+                    GIT_CONFIG_GLOBAL="/dev/null", GIT_ALLOW_PROTOCOL="https:http",
+                    GIT_HTTP_LOW_SPEED_LIMIT="1000", GIT_HTTP_LOW_SPEED_TIME="30")
+    try:
+        p = as_builder(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=cwd, check=False,
+                       timeout=timeout, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except subprocess.TimeoutExpired:
+        raise Error("The Git server did not answer within %d seconds." % timeout)
+    if p.returncode:
+        raise Error(git_problem(p.stderr.decode(errors="replace")))
+    return p.stdout.decode(errors="replace")
+
+
+def git_problem(stderr):
+    if re.search(r"could not read Username|Authentication failed|terminal prompts disabled",
+                 stderr):
+        return ("The Git server asks for a login. The repository is private or does not exist. "
+                "Only public repositories are supported.")
+    if "Could not resolve host" in stderr:
+        return "The name of the Git server can not be resolved."
+    lines = [x for x in stderr.splitlines() if x.startswith(("fatal:", "error:", "remote:"))]
+    return "Git: " + (" ".join(lines[-2:]) or stderr.strip()[-300:] or "unknown error")
+
+
+def remote_refs(url):
+    """Default branch, {branch: commit} and {tag: commit} of a remote."""
+    default, heads, tags = None, {}, {}
+    for line in git("ls-remote", "--symref", url, "HEAD", "refs/heads/*",
+                    "refs/tags/*").splitlines():
+        value, _, ref = line.partition("\t")
+        if value.startswith("ref: refs/heads/"):
+            default = value[len("ref: refs/heads/"):]
+        elif ref.startswith("refs/heads/"):
+            heads[ref[11:]] = value
+        elif ref.endswith("^{}"):
+            tags[ref[10:-3]] = value    # the commit of an annotated tag comes last
+        elif ref.startswith("refs/tags/"):
+            tags[ref[10:]] = value
+    return default, heads, tags
+
+
+def choose_ref(repo, refs):
+    """(ref, commit, is_branch) of the version to offer."""
+    default, heads, tags = refs
+    if repo.branch:
+        if repo.branch not in heads:
+            raise Error("The repository has no branch '%s'." % repo.branch)
+        return "refs/heads/" + repo.branch, heads[repo.branch], True
+    versions = [(tag_version(tag), tag) for tag in tags]
+    versions = [x for x in versions if x[0]]
+    if not versions:
+        if default not in heads:
+            raise Error("The repository is empty.")
+        return "refs/heads/" + default, heads[default], True
+    stable = [x for x in versions if repo.prerelease or not is_prerelease(x[0])]
+    if not stable:
+        raise Error("The repository has only pre-releases. Turn on 'Pre-releases' to use them.")
+    best = stable[0]
+    for x in stable[1:]:
+        if compare(x[0], best[0]) > 0:
+            best = x
+    return "refs/tags/" + best[1], tags[best[1]], False
+
+
+def git_dir(repo):
+    return "%s/git/%s" % (BUILD, repo.uuid or "probe-%d" % os.getpid())
+
+
+def fetch(repo, ref, commit):
+    """Get one commit. Returns its date."""
+    path = git_dir(repo)
+    if not os.path.isdir(path + "/.git"):
+        git("init", "-q", path)
+    try:
+        git("cat-file", "-e", commit + "^{commit}", cwd=path)
+    except Error:
+        spec = "+%s:refs/gitplugins/current" % ref
+        try:
+            git("fetch", "-q", "--no-tags", "--depth", "1", repo.url, spec, cwd=path, timeout=300)
+        except Error:
+            # A plain web server can not send a part of the history.
+            git("fetch", "-q", "--no-tags", repo.url, spec, cwd=path, timeout=600)
+        got = git("rev-parse", "refs/gitplugins/current^{commit}", cwd=path).strip()
+        if got != commit:
+            raise Error("The repository changed while it was read. Please try again.")
+    return int(git("show", "-s", "--format=%ct", commit, cwd=path).strip())
+
+
+def read_blob(repo, commit, name):
+    path = (repo.subdir + "/" if repo.subdir else "") + name
+    try:
+        return git("cat-file", "blob", "%s:%s" % (commit, path), cwd=git_dir(repo))
+    except Error:
+        return None
+
+
+######################################################################
+# What a repository offers
+
+
+def paragraphs(text):
+    """The paragraphs of a debian/control file as dictionaries."""
+    result, current, name = [], {}, None
+    for line in text.splitlines() + [""]:
+        if line.startswith("#"):
+            continue
+        if not line.strip():
+            if current:
+                result.append(current)
+            current, name = {}, None
+        elif line[0] in " \t" and name:
+            current[name] += "\n" + line
+        elif ":" in line:
+            name, _, value = line.partition(":")
+            name = name.strip().lower()
+            current[name] = value.strip()
+    return result
+
+
+def changelog_entries(text):
+    """[(version, distribution, entry)] of a debian/changelog, newest first."""
+    result = []
+    for part in re.split(r"(?m)^(?=[a-z0-9][a-z0-9.+-]* \([^)\s]+\) )", text):
+        m = re.match(r"[a-z0-9][a-z0-9.+-]* \(([^)\s]+)\) ([^;\n]*)", part)
+        if m and VERSION_RE.fullmatch(m.group(1)):
+            result.append((m.group(1), m.group(2).strip(), part.strip()))
+    return result
+
+
+def plain(text, limit=300):
+    """Text from a repository for the web interface, which evaluates templates."""
+    text = re.sub(r"[<>{}]|[\x00-\x1f\x7f]", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:limit - 3] + "..." if len(text) > limit else text
+
+
+def pick_package(control):
+    packages = [p for p in control if "package" in p]
+    names = [p["package"] for p in packages]
+    plugins = [p for p in packages if PACKAGE_RE.fullmatch(p["package"])]
+    if not plugins:
+        raise Error("This is not an openmediavault plugin: debian/control has no package with a "
+                    "name like 'openmediavault-...', only: " + plain(", ".join(names) or "none"))
+    if len(plugins) > 1:
+        source = control[0].get("source")
+        plugins = [p for p in plugins if p["package"] == source]
+        if not plugins:
+            raise Error("The repository builds several plugins: %s. That is not supported."
+                        % plain(", ".join(names)))
+    if plugins[0]["package"] in RESERVED:
+        raise Error("%s is a part of openmediavault and can not be replaced."
+                    % plugins[0]["package"])
+    return plugins[0]
+
+
+def build_version(entries, is_branch, commit, date):
+    version, distribution, _ = entries[0]
+    if is_branch:
+        # Sorts after this version and before the next one. If the version is
+        # not released yet, it has to sort before it.
+        when = datetime.datetime.fromtimestamp(date, datetime.timezone.utc)
+        version += "%sgit%s.%s" % ("~" if distribution == "UNRELEASED" else "+",
+                                   when.strftime("%Y%m%d%H%M%S"), commit[:7])
+    return version
+
+
+def inspect(repo, ref, commit, is_branch):
+    """Read name, version and changelog at a commit."""
+    date = fetch(repo, ref, commit)
+    where = "the folder '%s' of the repository" % repo.subdir if repo.subdir else "the repository"
+    control = read_blob(repo, commit, "debian/control")
+    changelog = read_blob(repo, commit, "debian/changelog")
+    if control is None or changelog is None:
+        raise Error("This can not be built: %s has no %s." % (
+            where, "debian/control" if control is None else "debian/changelog"))
+    if read_blob(repo, commit, "debian/rules") is None:
+        raise Error("This can not be built: %s has no debian/rules." % where)
+    control = paragraphs(control)
+    package = pick_package(control)
+    entries = changelog_entries(changelog)
+    if not entries:
+        raise Error("This can not be built: debian/changelog has no version.")
+    description = package.get("description", "").splitlines() or [""]
+    version = build_version(entries, is_branch, commit, date)
+    return {
+        "package": package["package"],
+        "version": version,
+        "base": entries[0][0],
+        "ref": ref,
+        "commit": commit,
+        "date": date,
+        "prerelease": not is_branch and is_prerelease(version),
+        "summary": plain(description[0]),
+        "description": "\n".join(re.sub(r"^ \.?", "", x) for x in description[1:])[:4000],
+        "depends": re.sub(r"\s+", " ", package.get("depends", "")),
+        "homepage": plain(control[0].get("homepage", "")),
+        "changelog": [[v, e[:4000]] for v, _, e in entries[:30]],
+    }
+
+
+def missing_dependencies(depends):
+    """What apt can not find for a list of dependencies, as text."""
+    wanted = [d.strip() for d in depends.split(",") if d.strip() and "${" not in d]
+    if not wanted:
+        return ""
+    p = subprocess.run(["apt-get", "satisfy", "-s", "-qq", "--", ", ".join(wanted)],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, text=True, env=clean_env())
+    if not p.returncode:
+        return ""
+    found = re.findall(r"Depends: (.*)", p.stdout) or re.findall(r"E: (.*)", p.stdout)
+    return plain("; ".join(dict.fromkeys(found)) or "unknown packages")
+
+
+def other_sources(package):
+    """Other package sources that offer the same plugin."""
+    p = subprocess.run(["apt-cache", "madison", package], stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL, text=True)
+    found = []
+    for line in p.stdout.splitlines():
+        parts = [x.strip() for x in line.split("|")]
+        if len(parts) == 3 and REPO not in parts[2]:
+            found.append(parts[2].split(" ")[0])
+    return sorted(set(found))
+
+
+def refresh(repo, state):
+    """Look for a new version. Changes the state, raises Error."""
+    refs = remote_refs(repo.url)
+    ref, commit, is_branch = choose_ref(repo, refs)
+    old = state.get("available") or {}
+    key = [repo.url, repo.subdir, ref, commit]
+    if state.get("key") != key:
+        found = inspect(repo, ref, commit, is_branch)
+        if repo.package and found["package"] != repo.package:
+            raise Error("The repository now builds %s instead of %s. Remove it from the list and "
+                        "add it again if that is right." % (found["package"], repo.package))
+        state["available"], state["key"] = found, key
+        if old.get("commit") != commit:
+            git_cleanup(repo)
+    available = state["available"]
+    state["warnings"] = []
+    missing = missing_dependencies(available["depends"])
+    if missing:
+        state["warnings"].append("Needs packages that are not available here: " + missing)
+    others = other_sources(available["package"])
+    if others:
+        state["warnings"].append("Also offered by %s. The version from Git is used instead."
+                                 % plain(", ".join(others)))
+    if repo.url.startswith("http:"):
+        state["warnings"].append("The link is not encrypted. Somebody in the network could "
+                                 "change what is installed.")
+
+
+def git_cleanup(repo):
+    with contextlib.suppress(Error):
+        git("reflog", "expire", "--expire=now", "--all", cwd=git_dir(repo))
+        git("gc", "-q", "--prune=now", cwd=git_dir(repo), timeout=300)
+
+
+def is_changed(state):
+    """Does the tag of a version that was built point to another commit now?"""
+    available = state.get("available") or {}
+    pinned = state.get("pins", {}).get(available.get("version"))
+    return bool(pinned) and pinned != available["commit"]
+
+
+def check(repo):
+    state = load(repo.uuid)
+    try:
+        refresh(repo, state)
+        state["error"] = None
+    except Error as e:
+        state["error"] = plain(str(e), 500)
+    state["checked"] = int(time.time())
+    save(repo.uuid, state)
+    return state
+
+
+######################################################################
+# Building
+
+
+def need_space(path, amount):
+    free = shutil.disk_usage(path).free
+    if free < amount:
+        raise Error("There is not enough space on the system disk: building needs %d MB, "
+                    "%d MB are free." % (amount // MB, free // MB))
+
+
+def codename():
+    with open("/etc/os-release") as f:
+        for line in f:
+            if line.startswith("VERSION_CODENAME="):
+                return line.split("=", 1)[1].strip().strip('"')
+    raise Error("The Debian release of this system is not known.")
+
+
+def prepare_chroot():
+    """A minimal Debian of the same release as this system, as an archive."""
+    suite = codename()
+    arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
+    path = "%s/chroot-%s-%s.tar.zst" % (BUILD, suite, arch)
+    with contextlib.suppress(FileNotFoundError):
+        if time.time() - os.stat(path).st_mtime < CHROOT_DAYS * 86400:
+            return suite, path
+    say("Preparing a clean Debian %s to build in. This is done every two weeks ..." % suite)
+    need_space(BUILD, 2000 * MB)
+    # The newest debhelper is often needed, and only backports have it.
+    pin = "Package: src:debhelper\\nPin: release n=%s-backports\\nPin-Priority: 990\\n" % suite
+    tmp = path.replace(".tar.zst", ".new.tar.zst")
+    result = as_builder(
+        ["mmdebstrap", "--mode=unshare", "--variant=buildd", "--include=debhelper",
+         "--skip=output/dev", '--setup-hook=mkdir -p "$1/etc/apt/preferences.d" && '
+         "printf '%s' >\"$1/etc/apt/preferences.d/debhelper\"" % pin, suite, tmp,
+         "deb %s %s main" % (MIRROR, suite), "deb %s %s-updates main" % (MIRROR, suite),
+         "deb %s %s-security main" % (SECURITY_MIRROR, suite),
+         "deb %s %s-backports main" % (MIRROR, suite)],
+        check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    output = result.stdout.decode(errors="replace")
+    if result.returncode:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        say(output[-3000:])
+        if os.path.exists(path):
+            say("This failed. The old one is used once more.")
+            return suite, path
+        raise Error("The Debian system to build in could not be prepared. See the log.")
+    os.replace(tmp, path)
+    return suite, path
+
+
+def export_source(repo, available, work):
+    """Put the files of the commit into WORK/src, ready for dpkg-source."""
+    path, commit = git_dir(repo), available["commit"]
+    fetch(repo, available["ref"], commit)
+    git("checkout", "-q", "-f", "--detach", commit, cwd=path)
+    git("clean", "-q", "-ffdx", cwd=path)
+    if os.path.lexists(path + "/.gitmodules"):
+        say("Getting the submodules ...")
+        git("config", "remote.origin.url", repo.url, cwd=path)
+        git("submodule", "update", "-q", "--init", "--recursive", "--depth", "1", cwd=path,
+            timeout=600)
+    name, version = available["package"], available["version"]
+    script = r"""
+set -eu
+mkdir src
+tar -C "$1/$2" --exclude=.git -cf - . | tar -C src -xf -
+cd src
+[ -d debian ] && [ ! -L debian ] || { echo "debian is not a folder"; exit 1; }
+"""
+    as_builder(["sh", "-c", script, "sh", path, repo.subdir or "."], cwd=work)
+    if version != available["base"]:
+        entry = "%s (%s) unstable; urgency=medium\n\n  * Built from %s.\n\n" \
+                " -- %s <root@localhost>  %s\n\n" % (
+                    source_name(repo, commit), version, commit, PLUGIN,
+                    email.utils.format_datetime(datetime.datetime.fromtimestamp(
+                        available["date"], datetime.timezone.utc)))
+        as_builder(["sh", "-c", "cat - debian/changelog >debian/changelog.new && "
+                    "mv -f debian/changelog.new debian/changelog"],
+                   cwd=work + "/src", input=entry.encode())
+    # A version with a revision needs a separate archive of the program. Most
+    # plugins with one do not care, because they never build a source package.
+    source = source_name(repo, commit)
+    upstream = version.partition(":")[2] or version
+    if "-" in upstream:
+        upstream = upstream.rpartition("-")[0]
+        as_builder(["tar", "--exclude=./debian", "-cJf",
+                    "%s_%s.orig.tar.xz" % (source, upstream), "-C", "src", "."], cwd=work)
+        source_format = "3.0 (quilt)"
+    else:
+        source_format = "3.0 (native)"
+    as_builder(["sh", "-c", "mkdir -p debian/source && rm -f debian/source/format && "
+                "printf '%s\\n' \"$1\" >debian/source/format", "sh", source_format],
+               cwd=work + "/src")
+    options = ["--include-binaries"] if "-" in version else []
+    p = as_builder(["dpkg-source", *options, "-b", "src"], cwd=work, check=False,
+                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    say(p.stdout.decode(errors="replace").strip())
+    if p.returncode:
+        raise Error("The source package of %s could not be made. See the log." % name)
+
+
+def source_name(repo, commit):
+    control = paragraphs(read_blob(repo, commit, "debian/control") or "")
+    name = control[0].get("source", "") if control else ""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.+-]+", name):
+        raise Error("debian/control has no valid name of the source package.")
+    return name
+
+
+def package_fields(path):
+    p = as_builder(["dpkg-deb", "-f", path, "Package", "Version", "Architecture"],
+                   stdout=subprocess.PIPE)
+    return paragraphs(p.stdout.decode(errors="replace"))[0]
+
+
+def build_package(repo, available):
+    """Build in the sandbox. Returns the path of the package in the store."""
+    need_space(BUILD, 1500 * MB)
+    suite, chroot = prepare_chroot()
+    work = "%s/work-%s" % (BUILD, repo.uuid)
+    shutil.rmtree(work, ignore_errors=True)
+    shutil.rmtree(BUILD + "/tmp", ignore_errors=True)
+    try:
+        as_builder(["mkdir", work, BUILD + "/tmp"])
+        say("Building %s %s from commit %s ..." % (
+            available["package"], available["version"], available["commit"][:12]))
+        export_source(repo, available, work)
+        dsc = [x for x in os.listdir(work) if x.endswith(".dsc")]
+        args = ["sbuild", "--chroot-mode=unshare", "--chroot=" + chroot, "--dist=" + suite,
+                "--arch-all", "--no-run-lintian", "--no-run-autopkgtest", "--no-run-piuparts",
+                "--no-apt-distupgrade", "--no-apt-upgrade", "--nolog", "--verbose"]
+        if repo.network:
+            args.append("--enable-network")
+        p = as_builder(args + dsc, cwd=work, check=False, stderr=subprocess.STDOUT,
+                       env=clean_env(SBUILD_CONFIG=SBUILD_CONFIG))
+        if p.returncode:
+            raise Error(build_problem(repo))
+        want = {k: available[k] for k in ("package", "version")}
+        others = []
+        for path in sorted(glob.glob(glob.escape(work) + "/*.deb")):
+            fields = package_fields(path)
+            if fields["package"] == want["package"] and fields["version"] == want["version"]:
+                return keep_package(repo, path, fields)
+            others.append("%s %s" % (fields["package"], fields["version"]))
+        raise Error("The build did not give %s %s, only: %s" % (
+            want["package"], want["version"], plain(", ".join(others) or "nothing")))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(BUILD + "/tmp", ignore_errors=True)
+
+
+def build_problem(repo):
+    text = "The build failed. See the log."
+    if not repo.network:
+        with contextlib.suppress(OSError):
+            with open("%s/%s.log" % (LOGS, repo.uuid), errors="replace") as f:
+                if re.search(r"(?i)could not resolve|name resolution|network is unreachable|"
+                             r"name or service not known", f.read()):
+                    text = ("The build tried to download something, which is not allowed. Turn on "
+                            "'Network access during the build' for this repository to allow it.")
+    return text
+
+
+def keep_package(repo, path, fields):
+    """Copy a package out of the folder of the build user."""
+    folder = "%s/%s" % (STORE, repo.uuid)
+    os.makedirs(folder, 0o755, exist_ok=True)
+    name = "%s_%s_%s.deb" % (fields["package"], fields["version"].replace(":", "%3a"),
+                             fields["architecture"])
+    # Read as the build user: whatever a link points to, it is nothing secret.
+    data = as_builder(["cat", "--", path], stdout=subprocess.PIPE).stdout
+    write_file(folder + "/" + name, data)
+    return folder + "/" + name
+
+
+######################################################################
+# The package folder
+
+
+def write_index():
+    """Offer the published version of every repository to apt."""
+    wanted = {}
+    for repo in repos():
+        state = load(repo.uuid)
+        for item in state.get("built", []):
+            if item["version"] == state.get("published"):
+                path = "%s/%s/%s" % (STORE, repo.uuid, item["file"])
+                if os.path.exists(path):
+                    wanted[item["file"]] = path
+    os.makedirs(REPO, 0o755, exist_ok=True)
+    for name, path in wanted.items():
+        with contextlib.suppress(FileNotFoundError):
+            if os.path.samefile(path, "%s/%s" % (REPO, name)):
+                continue
+            os.unlink("%s/%s" % (REPO, name))
+        os.link(path, "%s/%s" % (REPO, name))
+    for name in os.listdir(REPO):
+        if name.endswith(".deb") and name not in wanted:
+            os.unlink("%s/%s" % (REPO, name))
+    packages = subprocess.check_output(["apt-ftparchive", "packages", "."], cwd=REPO)
+    write_file(REPO + "/Packages", packages)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(REPO + "/Release")
+    release = subprocess.check_output(
+        ["apt-ftparchive", "-o", "APT::FTPArchive::Release::Origin=Git Plugins",
+         "-o", "APT::FTPArchive::Release::Label=Git Plugins",
+         "-o", "APT::FTPArchive::Release::Suite=git", "release", "."], cwd=REPO)
+    write_file(REPO + "/Release", release)
+
+
+def refresh_apt():
+    """Make apt and the pages of openmediavault read the package folder."""
+    env = dict(os.environ, OMV_GITPLUGINS_REFRESH="1", LANG="C.UTF-8")
+    args = ["apt-get", "update", "-qq", "-o", "Dir::Etc::sourcelist=" + SOURCES,
+            "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Get::List-Cleanup=0"]
+    for _ in range(60):
+        p = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True)
+        if not p.returncode:
+            return
+        if "lock" not in p.stdout:
+            break
+        time.sleep(5)       # the 'apt-get update' that started us, or another one
+    raise Error("apt can not read the package folder: " + plain(p.stdout))
+
+
+def publish(repo, state, version):
+    state["published"] = version
+    save(repo.uuid, state)
+    write_index()
+    refresh_apt()
+
+
+######################################################################
+# Jobs
+
+
+def built_item(state, version, commit=None):
+    for item in state.get("built", []):
+        if item["version"] == version and commit in (None, item["commit"]):
+            return item
+    return None
+
+
+def do_build(repo, again=False):
+    """Check, build the newest version if needed and offer it to apt."""
+    say("Looking for the newest version ...")
+    state = check(repo)
+    if state["error"]:
+        raise Error(state["error"])
+    available = state["available"]
+    if is_changed(state):
+        raise Blocked("The tag of version %s points to another commit than before. See Details, "
+                      "then use 'Accept changed version' if that is right." % available["version"])
+    item = built_item(state, available["version"], available["commit"])
+    if item and not again and os.path.exists("%s/%s/%s" % (STORE, repo.uuid, item["file"])):
+        say("%s %s is built already." % (available["package"], available["version"]))
+    else:
+        path = build_package(repo, available)
+        state = load(repo.uuid)
+        item = {"version": available["version"], "commit": available["commit"],
+                "ref": available["ref"], "file": os.path.basename(path),
+                "built": int(time.time())}
+        built = [item] + [x for x in state.get("built", []) if x["version"] != item["version"]]
+        for old in built[KEEP:]:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink("%s/%s/%s" % (STORE, repo.uuid, old["file"]))
+        state["built"] = built[:KEEP]
+        if not available["ref"].startswith("refs/heads/"):
+            state.setdefault("pins", {})[item["version"]] = item["commit"]
+    state["skip"] = None
+    publish(repo, state, item["version"])
+    say("%s %s is ready to be installed." % (available["package"], item["version"]))
+    return item
+
+
+def apt_install(package, version):
+    say("Installing %s %s ..." % (package, version))
+    env = dict(os.environ, DEBIAN_FRONTEND="noninteractive", APT_LISTCHANGES_FRONTEND="none",
+               LANG="C.UTF-8")
+    p = subprocess.run(
+        ["apt-get", "-y", "-o", "DPkg::Lock::Timeout=300", "-o", "Dpkg::Options::=--force-confdef",
+         "-o", "Dpkg::Options::=--force-confold", "--allow-downgrades",
+         "--allow-change-held-packages", "--reinstall", "install",
+         "%s=%s" % (package, version)],
+        env=env, stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    if p.returncode or installed_version(package) != version:
+        raise Error("%s %s could not be installed. See the log." % (package, version))
+    say("%s %s is installed." % (package, version))
+
+
+def do_install(repo):
+    state = check(repo)
+    available = state.get("available")
+    if available and not state["error"]:
+        missing = missing_dependencies(available["depends"])
+        if missing:
+            raise Error("%s needs packages that are not available here: %s"
+                        % (available["package"], missing))
+    item = do_build(repo)
+    apt_install(repo.package, item["version"])
+
+
+def rollback_target(state, installed):
+    """The newest kept version that is older than the installed one."""
+    older = [x for x in state.get("built", []) if installed and newer(installed, x["version"])]
+    best = None
+    for item in older:
+        if best is None or newer(item["version"], best["version"]):
+            best = item
+    return best
+
+
+def do_rollback(repo):
+    state, installed = load(repo.uuid), installed_version(repo.package)
+    item = rollback_target(state, installed)
+    if not item:
+        raise Error("There is no older version to go back to.")
+    # Otherwise the next automatic build would offer the newer version again.
+    state["skip"] = installed
+    if newer((state.get("available") or {}).get("version"), installed):
+        state["skip"] = state["available"]["version"]
+    publish(repo, state, item["version"])
+    apt_install(repo.package, item["version"])
+
+
+JOBS = {"build": lambda repo: do_build(repo, again=True), "install": do_install,
+        "rollback": do_rollback}
+
+
+def job(action, repo, auto=False):
+    """Run a job and record how it ended."""
+    def note(**values):
+        state = load(repo.uuid)
+        state["job"] = {"action": action, "auto": auto, "started": started, **values}
+        save(repo.uuid, state)
+    started = int(time.time())
+    note(result="running")
+    try:
+        if auto:
+            do_build(repo)
+        else:
+            JOBS[action](repo)
+    except (Error, OSError, subprocess.SubprocessError) as e:
+        available = load(repo.uuid).get("available") or {}
+        note(result="failed", message=plain(str(e), 500), ended=int(time.time()),
+             commit=available.get("commit"), blocked=isinstance(e, Blocked))
+        say("\nFAILED: %s" % e)
+        return False
+    note(result="ok", ended=int(time.time()))
+    return True
+
+
+def unit(uuid):
+    return "omv-gitplugins-job-%s.service" % uuid
+
+
+def is_active(name):
+    p = subprocess.run(["systemctl", "show", "-P", "ActiveState", name], stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL, text=True)
+    return p.stdout.strip() in ("active", "activating", "deactivating", "reloading")
+
+
+def start_job(action, uuid):
+    """Start a job as a unit of its own: installing a plugin restarts the
+    engine of openmediavault, and closing the page must not stop a build."""
+    log = "%s/%s.log" % (LOGS, uuid)
+    with open(log, "w"):
+        pass
+    p = subprocess.run(
+        ["systemd-run", "--quiet", "--collect", "--unit=" + unit(uuid), "-p", "Nice=10",
+         "-p", "RuntimeMaxSec=2h", "-p", "StandardOutput=append:" + log,
+         "-p", "StandardError=append:" + log,
+         "-p", "EnvironmentFile=-/etc/default/" + PLUGIN,
+         "/usr/sbin/omv-gitplugins", "job", action, uuid],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if p.returncode:
+        raise Error("The job could not be started: " + plain(p.stdout))
+    return log
+
+
+def run_job(action, uuid):
+    """Start a job and show its output until it ends. Returns its result."""
+    find_repo(uuid)
+    if is_active(unit(uuid)):
+        say("A job for this repository is running already.")
+        log = "%s/%s.log" % (LOGS, uuid)
+    else:
+        log = start_job(action, uuid)
+    with open(log, errors="replace") as f:
+        while True:
+            active = is_active(unit(uuid))
+            text = f.read()
+            if text:
+                sys.stdout.write(text)
+                sys.stdout.flush()
+            if not active:
+                break
+            time.sleep(1)
+    result = load(uuid).get("job") or {}
+    if result.get("result") == "ok":
+        return
+    raise Error(result.get("message") or "The job was interrupted.")
+
+
+######################################################################
+# After 'apt-get update'
+
+
+def auto_build_wanted(repo, state, now):
+    """Build without being asked: only updates of plugins that are installed."""
+    available = state.get("available") or {}
+    version = available.get("version")
+    if state.get("error") or is_changed(state) or state.get("skip") == version:
+        return False
+    if not installed_version(repo.package) or not newer(
+            version, installed_version(repo.package)):
+        return False
+    if state.get("published") == version and built_item(state, version, available["commit"]):
+        return False
+    last = state.get("job") or {}
+    return not (last.get("result") == "failed" and last.get("commit") == available["commit"]
+                and now - last.get("ended", 0) < RETRY)
+
+
+def news(repo, state):
+    """What an email should say about a repository, or None. Said once."""
+    available = state.get("available") or {}
+    version, installed = available.get("version"), installed_version(repo.package)
+    if is_changed(state):
+        key = "changed " + available["commit"]
+        text = ("the tag of version %s points to another commit now. Nothing was built. "
+                "See System > Git Plugins." % version)
+    elif not installed or not newer(version, installed) or state.get("skip") == version:
+        return None
+    elif state.get("published") == version:
+        key = "ready " + version
+        text = "version %s is ready to install under System > Update Management (installed: %s)" \
+            % (version, installed)
+    elif (state.get("job") or {}).get("result") == "failed" \
+            and state["job"].get("commit") == available["commit"]:
+        key = "failed " + available["commit"]
+        text = "version %s could not be built: %s" % (version, state["job"]["message"])
+    else:
+        key = "available " + version
+        text = "version %s is available under System > Git Plugins (installed: %s)" \
+            % (version, installed)
+    if state.get("notified") == key:
+        return None
+    return key, "%s: %s" % (repo.package, text)
+
+
+def mail_wanted():
+    root = config_root()
+    return root.findtext("./system/email/enable") == "1" and any(
+        n.findtext("id") == "gitplugins" and n.findtext("enable") == "1"
+        for n in root.iterfind("./system/notification/notifications/notification"))
+
+
+def notify():
+    if not mail_wanted():
+        return
+    found = [(repo, x) for repo in repos() for x in [news(repo, load(repo.uuid))] if x]
+    if not found:
+        return
+    msg = email.message.EmailMessage(email.policy.SMTPUTF8.clone(linesep="\n", utf8=False))
+    msg["To"] = "root"
+    msg["Subject"] = "[%s] Git plugins: %s" % (
+        socket.gethostname(), ", ".join(repo.package for repo, _ in found))
+    msg.set_content("\n".join("- " + text for _, (_, text) in found) +
+                    "\n\nTurn these emails on or off under System > Notification.\n")
+    subprocess.run([SENDMAIL, "-t", "-oi"], input=msg.as_bytes(), check=True, timeout=60)
+    for repo, (key, _) in found:
+        state = load(repo.uuid)
+        state["notified"] = key
+        save(repo.uuid, state)
+
+
+def update():
+    """Check everything and build updates, without being asked."""
+    if not setting("autocheck"):
+        say("The automatic check is turned off.")
+        return
+    for repo in repos():
+        with locked(quiet=True):
+            state = check(repo)
+        say("%s: %s" % (repo.package, state["error"] or state["available"]["version"]))
+        if setting("autobuild") and auto_build_wanted(repo, state, time.time()):
+            try:
+                run_job("autobuild", repo.uuid)
+            except Error as e:
+                say("%s: %s" % (repo.package, e))
+    notify()
+
+
+######################################################################
+# For the web interface
+
+
+def row(repo):
+    state = load(repo.uuid)
+    available, last = state.get("available") or {}, state.get("job") or {}
+    installed, version = installed_version(repo.package), available.get("version", "")
+    notes = list(state.get("warnings", []))
+    published = state.get("published")
+    if last.get("result") == "running" and not is_active(unit(repo.uuid)):
+        last = {"result": "failed", "message": "The last job was interrupted.",
+                "commit": available.get("commit")}
+    failed = (last.get("result") == "failed" and not last.get("blocked")
+              and last.get("commit") == available.get("commit"))
+    if failed:
+        notes.insert(0, last["message"])
+    if state.get("error"):
+        notes.insert(0, state["error"])
+    if last.get("result") == "running":
+        status = "busy"
+    elif state.get("error"):
+        status = "error"
+    elif is_changed(state):
+        status = "changed"
+        notes.insert(0, "The tag of this version points to another commit than before.")
+    elif not state:
+        status = "unchecked"
+    elif newer(version, installed):
+        if failed:
+            status = "failed"
+        elif installed and state.get("skip") == version:
+            status = "skipped"
+        elif published == version:
+            status = "ready" if not installed else "updateready"
+        else:
+            status = "new" if not installed else "update"
+    elif installed == version and (built_item(state, version) or available)["commit"] \
+            != available["commit"]:
+        status = "failed" if failed else "update"
+        notes.append("The installed version was built from another commit.")
+    else:
+        status = "ok"
+        if installed and newer(installed, version):
+            notes.append("The installed version is newer than the one in the repository.")
+        elif failed:
+            status = "failed"
+    target = rollback_target(state, installed)
+    return {
+        "uuid": repo.uuid, "url": repo.url, "package": repo.package,
+        "summary": available.get("summary", ""), "track": repo.branch or
+        ("releases and pre-releases" if repo.prerelease else "releases"),
+        "installed": installed, "available": version,
+        "prerelease": available.get("prerelease", False), "status": status,
+        "caninstall": status in ("new", "ready", "update", "updateready", "failed", "skipped"),
+        "canbuild": bool(version) and status not in ("busy", "error", "changed"),
+        "canaccept": status == "changed", "busy": status == "busy",
+        "rollback": target["version"] if target else "",
+        "checked": state.get("checked"), "notes": " ".join(notes),
+        "haslog": os.path.exists("%s/%s.log" % (LOGS, repo.uuid)),
+    }
+
+
+def details(repo):
+    state, info = load(repo.uuid), row(repo)
+    a = state.get("available") or {}
+    installed = info["installed"]
+    out = [repo.package, "", a.get("summary", ""), "", a.get("description", ""), ""]
+
+    def field(name, value):
+        if value:
+            out.append("%-20s %s" % (name + ":", value))
+
+    def built(item):
+        return "%s (commit %s, built %s)" % (
+            item["version"], item["commit"][:12],
+            time.strftime("%Y-%m-%d %H:%M", time.localtime(item["built"])))
+    field("Repository", repo.url)
+    field("Folder", repo.subdir)
+    field("Homepage", a.get("homepage"))
+    field("Installed", installed or "no")
+    now = built_item(state, installed)
+    field("Installed commit", now and now["commit"])
+    field("Newest version", a.get("version"))
+    field("From", a.get("ref", "").replace("refs/heads/", "branch ").replace("refs/tags/", "tag "))
+    field("Commit", a.get("commit"))
+    if is_changed(state):
+        field("Commit before", state["pins"][a["version"]])
+    if a:
+        field("Date", time.strftime("%Y-%m-%d %H:%M", time.localtime(a["date"])))
+    field("Needs", ", ".join(x.strip() for x in a.get("depends", "").split(",") if "${" not in x))
+    for item in state.get("built", []):
+        field("Package kept", built(item))
+    if info["notes"]:
+        out += ["", "Note: " + info["notes"]]
+    entries = [e for v, e in a.get("changelog", []) if newer(v, installed)]
+    title = "Changes since the installed version" if installed else "Newest changes"
+    if not installed:
+        entries = entries[:5]
+    if entries:
+        out += ["", title, "=" * len(title), ""]
+        out += ["\n\n".join(entries)]
+    return "\n".join(out)
+
+
+def probe(args):
+    """Can this be added? Used before it is saved."""
+    repo = Repo(url=args.url, branch=args.branch, subdir=args.subdir, prerelease=args.prerelease)
+    try:
+        ref, commit, is_branch = choose_ref(repo, remote_refs(repo.url))
+        return inspect(repo, ref, commit, is_branch)
+    finally:
+        shutil.rmtree(git_dir(repo), ignore_errors=True)
+
+
+def forget(uuid):
+    if not UUID_RE.fullmatch(uuid):
+        raise Error("This is not an identifier of a repository.")
+    if is_active(unit(uuid)):
+        raise Error("A job for this repository is running. Please wait until it has finished.")
+    with locked(quiet=True):
+        shutil.rmtree("%s/%s" % (STORE, uuid), ignore_errors=True)
+        shutil.rmtree("%s/git/%s" % (BUILD, uuid), ignore_errors=True)
+        for path in ("%s/%s.json" % (STATE, uuid), "%s/%s.log" % (LOGS, uuid)):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(path)
+        write_index()
+        refresh_apt()
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    for name in ("update", "list", "index"):
+        sub.add_parser(name)
+    sub.add_parser("check").add_argument("uuid", nargs="*")
+    for name in ("build", "install", "rollback", "accept", "forget", "details", "log"):
+        sub.add_parser(name).add_argument("uuid")
+    for name, actions in (("run", list(JOBS)), ("job", [*JOBS, "autobuild"])):
+        p = sub.add_parser(name)
+        p.add_argument("action", choices=actions)
+        p.add_argument("uuid")
+    p = sub.add_parser("probe")
+    p.add_argument("url")
+    p.add_argument("--branch", default="")
+    p.add_argument("--subdir", default="")
+    p.add_argument("--prerelease", action="store_true")
+    args = parser.parse_args()
+    if os.geteuid():
+        raise Error("This has to run as root.")
+    command = args.command
+
+    if command == "list":
+        print(json.dumps([row(repo) for repo in repos()]))
+    elif command == "probe":
+        if not URL_RE.fullmatch(args.url):
+            raise Error("This is not a link to a Git repository.")
+        print(json.dumps(probe(args)))
+    elif command == "update":
+        update()
+    elif command == "index":
+        write_index()
+    elif command == "check":
+        failed = False
+        for repo in [find_repo(u) for u in args.uuid] or repos():
+            with locked():
+                state = check(repo)
+            failed = failed or bool(state["error"])
+            say("%s: %s" % (repo.package, state["error"] or state["available"]["version"]))
+        say("Done.")
+    elif command == "forget":
+        forget(args.uuid)
+    elif command == "accept":
+        repo = find_repo(args.uuid)
+        with locked(quiet=True):
+            state = load(repo.uuid)
+            if is_changed(state):
+                available = state["available"]
+                state["pins"][available["version"]] = available["commit"]
+                save(repo.uuid, state)
+    elif command == "details":
+        print(details(find_repo(args.uuid)))
+    elif command == "log":
+        find_repo(args.uuid)
+        with contextlib.suppress(FileNotFoundError):
+            with open("%s/%s.log" % (LOGS, args.uuid), errors="replace") as f:
+                sys.stdout.write(f.read())
+    elif command == "run":
+        run_job(args.action, args.uuid)
+    elif command == "job":
+        with locked():
+            ok = job("build" if args.action == "autobuild" else args.action,
+                     find_repo(args.uuid), auto=args.action == "autobuild")
+        return 0 if ok else 1
+    else:
+        run_job(command, args.uuid)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Error as e:
+        print(e, file=sys.stderr)
+        sys.exit(1)

@@ -1,0 +1,79 @@
+# This file is part of openmediavault-gitplugins.
+#
+# @license   MIT, see /usr/share/doc/openmediavault-gitplugins/copyright
+# @copyright Copyright (c) 2026 openmediavault-gitplugins contributors
+version: "1.0"
+type: component
+data:
+  name: omv-system-gitplugins-form-page
+  type: formPage
+  config:
+    request:
+      service: GitPlugins
+      get:
+        method: get
+        params:
+          uuid: "{{ _routeParams.uuid }}"
+      post:
+        method: set
+        progressMessage: _("Reading the repository ...")
+    fields:
+      - type: confObjUuid
+      - type: textInput
+        name: url
+        label: _("Link")
+        hint: _("The address that 'git clone' uses, for example https://github.com/user/openmediavault-example. The repository must be public and contain an openmediavault plugin with a debian folder.")
+        value: ""
+        validators:
+          required: true
+          pattern:
+            pattern: '^\s*https?:\/\/[A-Za-z0-9.\[\]:\-]+\/[A-Za-z0-9._~\/%+\-]+\s*$'
+            errorData: _("This is not a link to a Git repository, or it contains a login.")
+      - type: checkbox
+        name: prerelease
+        label: _("Pre-releases")
+        hint: _("Also offer alpha, beta and other test versions.")
+        value: false
+      - type: checkbox
+        name: network
+        label: _("Network access during the build")
+        hint: _("Only needed for plugins that download something while they are built. The build can then also reach your local network.")
+        value: false
+      - type: textInput
+        name: branch
+        label: _("Branch")
+        hint: _("Follow every change of this branch instead of released versions. Leave it empty to use the newest version tag.")
+        value: ""
+        validators:
+          pattern:
+            pattern: '^([A-Za-z0-9_][A-Za-z0-9._\/+\-]*)?$'
+            errorData: _("This is not the name of a branch.")
+      - type: textInput
+        name: subdir
+        label: _("Folder")
+        hint: _("Only needed if the plugin is not at the top of the repository. Give the folder that contains the debian folder.")
+        value: ""
+        validators:
+          pattern:
+            pattern: '^([A-Za-z0-9_][A-Za-z0-9._\/+\-]*)?$'
+            errorData: _("This is not a folder of a repository.")
+      - type: checkbox
+        name: trust
+        label: _("I trust the author of this repository")
+        hint: _("An installed plugin has full control over this system and all data on it. Nobody has reviewed the plugins you add here, and later versions are offered without a review as well.")
+        value: false
+        modifiers:
+          - type: hidden
+            constraint:
+              operator: truthy
+              arg0:
+                prop: _editing
+    buttons:
+      - template: submit
+        execute:
+          type: url
+          url: "/system/gitplugins"
+      - template: cancel
+        execute:
+          type: url
+          url: "/system/gitplugins"

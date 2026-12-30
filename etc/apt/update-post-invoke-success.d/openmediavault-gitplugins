@@ -1,0 +1,12 @@
+#!/bin/sh
+# This file is part of openmediavault-gitplugins.
+#
+# @license   MIT, see /usr/share/doc/openmediavault-gitplugins/copyright
+# @copyright Copyright (c) 2026 openmediavault-gitplugins contributors
+
+# Look for new versions of the plugins from git after 'apt-get update'. This
+# only starts the check: a build takes too long to keep apt waiting. What it
+# builds is added to the package lists when it is ready.
+[ -z "${OMV_GITPLUGINS_REFRESH}" ] || exit 0
+[ -x /usr/sbin/omv-gitplugins ] && [ -d /run/systemd/system ] || exit 0
+systemctl start --no-block omv-gitplugins-update.service || true

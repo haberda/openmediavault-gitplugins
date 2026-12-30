@@ -1,0 +1,40 @@
+{
+  "type": "config",
+  "id": "conf.service.gitplugins.repository",
+  "title": "Git repository of a plugin",
+  "queryinfo": {
+    "xpath": "/config/services/gitplugins/repositories/repository",
+    "iterable": true,
+    "idproperty": "uuid"
+  },
+  "properties": {
+    "uuid": {
+      "type": "string",
+      "format": "uuidv4"
+    },
+    "url": {
+      "type": "string",
+      "default": ""
+    },
+    "branch": {
+      "type": "string",
+      "default": ""
+    },
+    "subdir": {
+      "type": "string",
+      "default": ""
+    },
+    "prerelease": {
+      "type": "boolean",
+      "default": false
+    },
+    "network": {
+      "type": "boolean",
+      "default": false
+    },
+    "package": {
+      "type": "string",
+      "default": ""
+    }
+  }
+}
