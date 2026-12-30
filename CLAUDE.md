@@ -50,6 +50,10 @@ the build user: `git/`, the Debian to build in). Logs of the last job:
 - A download never makes a version fail: any problem leads to a build. It is not
   repeated for a version that is here already, so a file that is replaced later
   is not picked up by itself.
+- This plugin is also built and installed by itself. What the unit tests need
+  has to be in `Build-Depends`, because the clean Debian has nothing else;
+  `build.sh` does not show what is missing. A job goes on while the package below
+  it is replaced: it runs in its own unit, and Python has read the whole tool.
 - `/tmp` is a small tmpfs on OMV. sbuild unpacks a whole Debian, so `TMPDIR`
   points to the system disk.
 - debhelper compat 14 exists only in backports; the Debian to build in has it.
@@ -73,4 +77,5 @@ The unit tests do not prove that a page or a build works. Before a release,
 install the package in a throwaway VM with the current and the newest
 openmediavault, `touch /etc/omv-gitplugins-testvm`, and run
 `tests/vm/updates.sh 1`, `2` and `3` (each in a VM of its own, about 90 seconds).
-Then try the buttons of the pages in a browser, and purge and install again.
+Add a copy of this repository with the new version tag to the list of the version
+before, and let it update itself. Then try the buttons of the pages in a browser, and purge and install again.

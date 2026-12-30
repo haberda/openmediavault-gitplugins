@@ -3,7 +3,7 @@ Section: net
 XB-Plugin-Section: administration
 Priority: optional
 Maintainer: openmediavault-gitplugins contributors <haberda@users.noreply.github.com>
-Build-Depends: debhelper-compat (= 13), python3, python3-yaml
+Build-Depends: debhelper-compat (= 13), git <!nocheck>, python3, python3-yaml <!nocheck>
 Standards-Version: 4.7.2
 Rules-Requires-Root: no
 Homepage: https://github.com/haberda/openmediavault-gitplugins

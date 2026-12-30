@@ -1,3 +1,10 @@
+openmediavault-gitplugins (0.2.1) unstable; urgency=medium
+
+  * This plugin can be added to its own list and then updates itself. Its
+    build failed in the clean Debian, because the tests need git.
+
+ -- openmediavault-gitplugins contributors <haberda@users.noreply.github.com>  Wed, 30 Dec 2026 14:00:00 -0800
+
 openmediavault-gitplugins (0.2.0) unstable; urgency=medium
 
   * Use the ready-made package that is attached to the release of a version
