@@ -2,6 +2,8 @@
 # Test on a real openmediavault, in a throwaway VM: it installs packages and
 # changes the configuration. Run as root with this plugin installed.
 #
+#   updates.sh [1|2]    only the first or second part, about 90 seconds each
+#
 # Makes a small plugin in a local git repository, serves it with a plain web
 # server, and goes through its life: add, install, update with apt, a build
 # that wants to download, a moved tag, going back, a branch, a folder.
@@ -9,6 +11,7 @@ set -u
 export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 . /etc/default/openmediavault
 [ -e /etc/omv-gitplugins-testvm ] || { echo "Only for a test VM: touch /etc/omv-gitplugins-testvm" >&2; exit 1; }
+PART=${1:-12}
 W=$(mktemp -d); G=$W/www/demo; P=openmediavault-gitdemo; FAILED=0
 trap 'kill $WEB 2>/dev/null; rm -rf "$W"' EXIT
 chmod 755 "$W"
@@ -57,6 +60,7 @@ is "it is not installed" "$(row status)" new
 run install >"$W/log"; is "install" "$? $(installed) $(row status)" "0 1.0 ok"
 has "openmediavault lists it" "$(jq -c '.[]|[.name,.repository,.installed]' /var/lib/openmediavault/apt/pluginsindex.json)" "[\"$P\",\"Git Plugins/git\",true]"
 
+if [[ $PART == *1* ]]; then
 release 1.1
 apt-get update >"$W/log" 2>&1; is "apt-get update works" $? 0
 settle
@@ -68,7 +72,9 @@ is "apt installs it" "$(installed) $(row status)" "1.1 ok"
 out=$(run rollback); is "going back" "$(installed) $(row status) $(row rollback)" "1.0 skipped "
 apt-get update >/dev/null 2>&1; settle
 is "the skipped version is not offered again" "$(row status) $(apt-cache policy $P | awk '/Candidate/ {print $2}')" "skipped 1.0"
+fi
 
+if [[ $PART == *2* ]]; then
 release 1.2 'override_dh_auto_build:\n\tperl -MIO::Socket::INET -e '"'"'IO::Socket::INET->new("deb.debian.org:80") or die "Could not resolve host\\n"'"'"'\n'
 out=$(run install); is "a build that downloads fails" "$? $(installed) $(row status)" "1 1.0 failed"
 has "and says what to do" "$(row notes)" "Network access during the build"
@@ -94,6 +100,7 @@ is "removing it from the list keeps the plugin" "$(installed) $(ls /var/lib/open
 (cd "$G" && git checkout -qb dev); release 1.5 "" sub/dir
 has "a folder of a branch can be added" "$(add $URL '{"branch":"dev","subdir":"sub/dir"}')" "$P"
 out=$(run install); is "and installed" "$? $(installed | sed 's/git.*//')" "0 1.5+"
+fi
 rpc delete "{\"uuid\":\"$(row uuid)\"}" >/dev/null
 apt-get purge -y $P >/dev/null 2>&1
 is "no failed units" "$(systemctl --failed --plain --no-legend | grep -c gitplugins)" 0

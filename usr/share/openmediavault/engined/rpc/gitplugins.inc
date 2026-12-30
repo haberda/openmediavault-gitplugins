@@ -13,7 +13,7 @@
 class OMVRpcServiceGitPlugins extends \OMV\Rpc\ServiceAbstract
 {
     const TOOL = "/usr/sbin/omv-gitplugins";
-    const MODEL = "conf.service.gitplugins";
+    const SETTINGS = "conf.service.gitplugins.settings";
     const REPOSITORY = "conf.service.gitplugins.repository";
 
     public function getName()
@@ -88,8 +88,7 @@ class OMVRpcServiceGitPlugins extends \OMV\Rpc\ServiceAbstract
     public function getSettings($params, $context)
     {
         $this->assertAdmin($context);
-        $object = \OMV\Config\Database::getInstance()->get(self::MODEL);
-        return ["autocheck" => $object->get("autocheck"), "autobuild" => $object->get("autobuild")];
+        return \OMV\Config\Database::getInstance()->getAssoc(self::SETTINGS);
     }
 
     public function setSettings($params, $context)
@@ -97,7 +96,7 @@ class OMVRpcServiceGitPlugins extends \OMV\Rpc\ServiceAbstract
         $this->assertAdmin($context);
         $this->validateMethodParams($params, "rpc.gitplugins.setsettings");
         $db = \OMV\Config\Database::getInstance();
-        $object = $db->get(self::MODEL);
+        $object = $db->get(self::SETTINGS);
         $object->set("autocheck", $params["autocheck"]);
         $object->set("autobuild", $params["autobuild"]);
         $db->set($object);

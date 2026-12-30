@@ -49,5 +49,21 @@ the build user: `git/`, the Debian to build in). Logs of the last job:
 - `dpkg-source` refuses a version like 1.2-1 without an upstream archive. Plugins
   rarely notice, as they are built with `dpkg-buildpackage -b`. `export_source`
   makes one.
+- The settings have a node and data model of their own
+  (`services/gitplugins/settings`). OMV can not save an object that also
+  contains the list: with exactly one repository in it, it takes the list for
+  a single object and refuses.
 - In YAML, `_("a: b")` without quotes around it is an error, because of the
   colon. OMV then shows none of the plugin's pages.
+
+## Test and build
+
+```
+./build.sh                      # unit tests, package and lintian in a container; dist/
+```
+
+The unit tests do not prove that a page or a build works. Before a release,
+install the package in a throwaway VM with the current and the newest
+openmediavault, `touch /etc/omv-gitplugins-testvm`, and run
+`tests/vm/updates.sh 1` and `2` (each in a VM of its own, about 90 seconds).
+Then try the buttons of the pages in a browser, and purge and install again.

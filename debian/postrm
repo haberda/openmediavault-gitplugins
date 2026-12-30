@@ -11,6 +11,7 @@ case "$1" in
             . /etc/default/openmediavault
             . /usr/share/openmediavault/scripts/helper-functions
             omv_config_delete "/config/services/gitplugins"
+            omv_config_delete "/config/system/notification/notifications/notification[id='gitplugins']"
         fi
         # The plugins that were installed stay installed.
         rm -rf /var/lib/openmediavault-gitplugins /var/log/openmediavault-gitplugins

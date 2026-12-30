@@ -48,7 +48,8 @@ Under *Settings* you can turn off the automatic builds or the check. Emails
 about new versions are turned on under **System > Notification**.
 
 A version is not built by itself if its tag suddenly points to another commit,
-or if you went back from it to an older one.
+or if you went back from it to an older one. For a changed tag, look at the
+repository and then use *Accept changed version*.
 
 ## How it works
 

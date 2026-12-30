@@ -182,7 +182,7 @@ def find_repo(uuid):
 
 
 def setting(name):
-    return config_root().findtext("./services/gitplugins/" + name, "1") == "1"
+    return config_root().findtext("./services/gitplugins/settings/" + name, "1") == "1"
 
 
 def write_file(path, data, mode=0o644):

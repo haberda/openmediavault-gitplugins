@@ -1,0 +1,19 @@
+{
+  "type": "config",
+  "id": "conf.service.gitplugins.settings",
+  "title": "Git Plugins",
+  "queryinfo": {
+    "xpath": "/config/services/gitplugins/settings",
+    "iterable": false
+  },
+  "properties": {
+    "autocheck": {
+      "type": "boolean",
+      "default": true
+    },
+    "autobuild": {
+      "type": "boolean",
+      "default": true
+    }
+  }
+}

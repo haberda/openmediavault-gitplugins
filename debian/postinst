@@ -21,7 +21,7 @@ case "$1" in
 
         # Initialize the configuration database.
         echo "Updating configuration database ..."
-        omv-confdbadm create "conf.service.gitplugins"
+        omv-confdbadm create "conf.service.gitplugins.settings"
 
         if ! getent passwd "${BUILDER}" >/dev/null; then
             adduser --system --group --no-create-home --home "${BASE}/build" \

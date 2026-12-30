@@ -10,8 +10,10 @@ set -e
 
 if ! omv_config_exists "/config/services/gitplugins"; then
     omv_config_add_node "/config/services" "gitplugins"
-    omv_config_add_key "/config/services/gitplugins" "autocheck" "1"
-    omv_config_add_key "/config/services/gitplugins" "autobuild" "1"
+    # A node of its own: OMV can not save an object that also contains the list.
+    omv_config_add_node "/config/services/gitplugins" "settings"
+    omv_config_add_key "/config/services/gitplugins/settings" "autocheck" "1"
+    omv_config_add_key "/config/services/gitplugins/settings" "autobuild" "1"
     omv_config_add_node "/config/services/gitplugins" "repositories"
 fi
 
