@@ -1,0 +1,39 @@
+# Pushing a version tag builds the package in a clean Debian and attaches it to
+# the release of the tag. For a tag that has no package yet: Actions > Release >
+# Run workflow, on main, with the name of the tag.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag to build, such as v8.0.0
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  deb:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      TAG: ${{ inputs.tag || github.ref_name }}
+      TOKEN: ${{ github.token }}
+    steps:
+      # The image has no Node.js, which actions/checkout needs.
+      - name: Get the source
+        run: |
+          apt-get -q update
+          apt-get -q install -y --no-install-recommends ca-certificates git python3
+          login=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git -c "http.extraHeader=Authorization: Basic $login" clone -q \
+            --branch "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" /src
+      - name: Build the package
+        run: cd /src && env -u TOKEN python3 .github/release-deb.py build "$TAG" /out
+      - name: Attach it to the release
+        run: cd /src && python3 .github/release-deb.py publish "$TAG" /out

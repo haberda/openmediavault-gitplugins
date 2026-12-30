@@ -86,3 +86,12 @@ openmediavault, `touch /etc/omv-gitplugins-testvm`, and run
 `tests/vm/updates.sh 1`, `2` and `3` (each in a VM of its own, about 90 seconds).
 Add a copy of this repository with the new version tag to the list of the version
 before, and let it update itself. Then try the buttons of the pages in a browser, and purge and install again.
+
+## Package of a release
+
+Pushing a version tag builds the `.deb` in a clean Debian and attaches it to
+the release of the tag (`.github/workflows/release.yml`, `.github/release-deb.py`).
+The tag has to match `debian/changelog`, with `_` for `~`; those versions
+become pre-releases. For a tag without a package, run the workflow by hand on
+`main` with the name of the tag. `release-deb.py` is the same file in all
+plugins, so change it in all of them.
