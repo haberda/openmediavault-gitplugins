@@ -1,7 +1,9 @@
 # Unit tests: python3 -m unittest discover -s tests
+import contextlib
 import glob
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -153,7 +155,37 @@ class Pages(unittest.TestCase):
                 elif page["type"] == "route":
                     used.add(page["data"]["component"])
         self.assertEqual(components, used)
-        self.assertEqual(len(used), 5)
+        self.assertEqual(len(used), 6)
+
+    def test_buttons(self):
+        """What enables the buttons, and that a method exists for each."""
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("needs python3-yaml")
+        with open(self.ROOT + "/workbench/component.d/omv-system-gitplugins-tabs-page.yaml") as f:
+            tabs = yaml.safe_load(f)["data"]["config"]["tabs"]
+        with open(self.ROOT + "/engined/rpc/gitplugins.inc") as f:
+            rpc = f.read()
+        found = {}
+        for tab in tabs:
+            for action in tab["config"]["actions"]:
+                execute = action["execute"]
+                request = execute.get("request") or \
+                    execute.get("taskDialog", {}).get("config", {}).get("request")
+                if request:
+                    self.assertIn('registerMethod("%s")' % request["method"], rpc)
+                    text = (action.get("text") or action["tooltip"])[3:-2]
+                    found[tab["label"][3:-2], request["method"], text] = action.get("enabledConstraints")
+
+        def selected(prop):
+            return {"minSelected": 1, "maxSelected": 1,
+                    "constraint": [{"operator": "truthy", "arg0": {"prop": prop}}]}
+        self.assertEqual(found["Plugins", "install", "Install"], selected("caninstall"))
+        self.assertEqual(found["Plugins", "install", "Update"], selected("canupdate"))
+        self.assertEqual(found["Updates", "install", "Update"], selected("canupdate"))
+        self.assertEqual(found["Updates", "updateAll", "Update all"], {"hasData": True})
+        self.assertEqual(tabs[1]["config"]["store"]["proxy"]["get"]["method"], "getUpdates")
 
     def test_data_models(self):
         for path in glob.glob(self.ROOT + "/datamodels/*.json"):
@@ -422,6 +454,111 @@ class Files(unittest.TestCase):
         gp.save(UUID, state)
         self.assertEqual(self.row()["status"], "failed")
         self.assertIn("interrupted", self.row()["notes"])
+
+    def test_install_and_update_buttons(self):
+        def can():
+            row = self.row()
+            return row["status"], row["caninstall"], row["canupdate"], row["hasupdate"]
+        self.assertEqual(can(), ("unchecked", False, False, False))
+        self.installed = "0.5"
+        self.assertEqual(can(), ("unchecked", False, False, False))
+        self.installed = ""
+        commit = self.release("1.0")
+        state = self.check()
+        self.assertEqual(can(), ("new", True, False, False))
+        self.installed = "0.9"
+        self.assertEqual(can(), ("update", False, True, True))
+        gp_publish(gp.repos()[0], state, "1.0")
+        self.assertEqual(can(), ("updateready", False, True, True))
+        failed = {"result": "failed", "message": "x", "commit": commit}
+        gp.save(UUID, {**state, "job": failed})
+        self.assertEqual(can(), ("failed", False, True, True))
+        gp.save(UUID, {**state, "skip": "1.0"})
+        self.assertEqual(can(), ("skipped", False, True, False), "only when asked for it")
+        gp.save(UUID, {**state, "skip": "1.0", "job": failed})
+        self.assertEqual(can(), ("failed", False, True, False))
+        gp.save(UUID, {**state, "error": "no answer"})
+        self.assertEqual(can(), ("error", False, False, False))
+        gp.save(UUID, {**state, "pins": {"1.0": "0" * 40}})
+        self.assertEqual(can(), ("changed", False, False, False))
+        gp.save(UUID, {**state, "built": [{"version": "1.0", "commit": "0" * 40}]})
+        self.installed = "1.0"
+        self.assertEqual(can(), ("update", False, True, True), "from another commit")
+        gp.save(UUID, {**state, "job": failed})
+        self.assertEqual(can(), ("failed", False, False, False), "nothing newer")
+        gp.save(UUID, state)
+        self.assertEqual(can(), ("ok", False, False, False))
+        self.installed = "1.1"
+        self.assertEqual(can(), ("ok", False, False, False))
+        self.installed = ""
+        gp.save(UUID, {**state, "job": failed})
+        self.assertEqual(can(), ("failed", True, False, False))
+
+    def update_all(self, plugins, install, active=lambda unit: False):
+        """plugins: {name: [installed, newest]}. install changes them."""
+        repos = [gp.Repo(uuid=name, package=name) for name in plugins]
+        out = io.StringIO()
+        with mock.patch.multiple(
+                gp, repos=lambda: repos, is_active=active, run_job=install,
+                installed_version=lambda name: plugins[name][0],
+                row=lambda repo: {"hasupdate": plugins[repo.package][0] not in
+                                  ("", plugins[repo.package][1])}), \
+                mock.patch.object(gp.time, "sleep"), contextlib.redirect_stdout(out):
+            return gp.update_all(), out.getvalue()
+
+    def test_update_all(self):
+        plugins = {gp.PLUGIN: ["8.0.0", "8.1.0"], "z": ["1", "2"], "broken": ["1", "2"],
+                   "current": ["2", "2"], "absent": ["", "2"], "a": ["1", "2"]}
+        order = []
+
+        def install(action, uuid):
+            self.assertEqual(action, "install")
+            order.append(uuid)
+            if uuid == "broken":
+                raise gp.Error("no {{ 7*7 }}")
+            plugins[uuid][0] = plugins[uuid][1]
+        ok, text = self.update_all(plugins, install)
+        self.assertEqual(order, ["a", "broken", "z", gp.PLUGIN])
+        self.assertFalse(ok)
+        result = text.split("=== Result ===")[1]
+        self.assertEqual(result, "\nUpdated:\n  a: 1 -> 2\n  z: 1 -> 2\n  %s: 8.0.0 -> 8.1.0\n"
+                         "FAILED:\n  broken: %s\n" % (gp.PLUGIN, gp.plain("no {{ 7*7 }}")))
+        self.assertEqual(gp.load(gp.ALL)["result"], "failed")
+        del plugins["broken"]
+        order.clear()
+        ok, text = self.update_all(plugins, install)
+        self.assertEqual((ok, order), (True, []))
+        self.assertIn("up to date", text)
+        self.assertEqual(gp.load(gp.ALL)["result"], "ok")
+
+    def test_result_of_update_all(self):
+        for state, code in (({"result": "ok"}, 0), ({"result": "failed"}, 2), ({}, None)):
+            with mock.patch.object(gp, "start_job", lambda *args: gp.save(gp.ALL, state)), \
+                    mock.patch.object(gp, "follow"):
+                gp.save(gp.ALL, {"result": "ok"})
+                if code is None:
+                    self.assertRaisesRegex(gp.Error, "interrupted", gp.run_update_all)
+                else:
+                    self.assertEqual(gp.run_update_all(), code)
+
+    def test_update_all_waits_for_another_job(self):
+        """An automatic build of the same plugin must not count as its update."""
+        for updated in (False, True):
+            plugins, busy, order = {"a": ["1", "2"]}, [True, True, False], []
+
+            def active(unit):
+                if len(busy) == 1 and updated:
+                    plugins["a"][0] = "2"
+                return busy.pop(0) if busy else False
+
+            def install(action, uuid):
+                self.assertEqual(busy, [])
+                order.append(uuid)
+                plugins[uuid][0] = "2"
+            ok, text = self.update_all(plugins, install, active)
+            self.assertTrue(ok)
+            self.assertEqual(order, [] if updated else ["a"])
+            self.assertIn("a: 1 -> 2", text)
 
     def test_list_is_json(self):
         self.release("1.0")

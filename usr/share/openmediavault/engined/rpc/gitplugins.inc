@@ -26,16 +26,19 @@ class OMVRpcServiceGitPlugins extends \OMV\Rpc\ServiceAbstract
         $this->registerMethod("getSettings");
         $this->registerMethod("setSettings");
         $this->registerMethod("getList");
+        $this->registerMethod("getUpdates");
         $this->registerMethod("get");
         $this->registerMethod("set");
         $this->registerMethod("delete");
         $this->registerMethod("check");
         $this->registerMethod("build");
         $this->registerMethod("install");
+        $this->registerMethod("updateAll");
         $this->registerMethod("rollback");
         $this->registerMethod("accept");
         $this->registerMethod("getDetails");
         $this->registerMethod("getLog");
+        $this->registerMethod("getUpdateAllLog");
     }
 
     private function assertAdmin($context)
@@ -73,12 +76,12 @@ class OMVRpcServiceGitPlugins extends \OMV\Rpc\ServiceAbstract
     /**
      * Run the tool in the background and show its output in a dialog.
      */
-    private function toolBg(...$args)
+    private function toolBg($args, $good = [0])
     {
-        return $this->execBgProc(function ($bgStatusFilename, $bgOutputFilename) use ($args) {
+        return $this->execBgProc(function ($bgStatusFilename, $bgOutputFilename) use ($args, $good) {
             $cmd = $this->command(...$args);
             $cmd->setRedirect2to1();
-            if (0 !== $this->exec($cmd, $output, $bgOutputFilename)) {
+            if (!in_array($this->exec($cmd, $output, $bgOutputFilename), $good, true)) {
                 throw new \OMV\Exception("%s", trim(strval(end($output))) ?: "The command failed.");
             }
             return $output;
@@ -103,13 +106,28 @@ class OMVRpcServiceGitPlugins extends \OMV\Rpc\ServiceAbstract
         return $this->getSettings(null, $context);
     }
 
-    public function getList($params, $context)
+    private function rows($params, $context, $filter)
     {
         $this->assertAdmin($context);
         $this->validateMethodParams($params, "rpc.common.getlist");
         $rows = json_decode($this->tool("list"), true, 512, JSON_THROW_ON_ERROR);
+        $rows = array_values(array_filter($rows, $filter));
         return $this->applyFilter($rows, $params["start"], $params["limit"],
             $params["sortfield"] ?? null, $params["sortdir"] ?? null, $params["search"] ?? null);
+    }
+
+    public function getList($params, $context)
+    {
+        return $this->rows($params, $context, fn($row) => true);
+    }
+
+    /**
+     * What updateAll installs. A list of its own, because a page can only
+     * enable a button by the selected rows, or if there are any rows.
+     */
+    public function getUpdates($params, $context)
+    {
+        return $this->rows($params, $context, fn($row) => $row["hasupdate"]);
     }
 
     public function get($params, $context)
@@ -201,14 +219,14 @@ class OMVRpcServiceGitPlugins extends \OMV\Rpc\ServiceAbstract
     public function check($params, $context)
     {
         $this->assertAdmin($context);
-        return $this->toolBg("check");
+        return $this->toolBg(["check"]);
     }
 
     private function job($action, $params, $context)
     {
         $this->assertAdmin($context);
         $this->validateMethodParams($params, "rpc.common.objectuuid");
-        return $this->toolBg("run", $action, $params["uuid"]);
+        return $this->toolBg(["run", $action, $params["uuid"]]);
     }
 
     public function build($params, $context)
@@ -219,6 +237,14 @@ class OMVRpcServiceGitPlugins extends \OMV\Rpc\ServiceAbstract
     public function install($params, $context)
     {
         return $this->job("install", $params, $context);
+    }
+
+    public function updateAll($params, $context)
+    {
+        $this->assertAdmin($context);
+        // 2: some updates failed. With an error the dialog would not show the
+        // end of the output, which says which ones.
+        return $this->toolBg(["update-all"], [0, 2]);
     }
 
     public function rollback($params, $context)
@@ -245,5 +271,11 @@ class OMVRpcServiceGitPlugins extends \OMV\Rpc\ServiceAbstract
         $this->assertAdmin($context);
         $this->validateMethodParams($params, "rpc.common.objectuuid");
         return $this->tool("log", $params["uuid"]);
+    }
+
+    public function getUpdateAllLog($params, $context)
+    {
+        $this->assertAdmin($context);
+        return $this->tool("log", "all") ?: "Update all was not used yet.";
     }
 }

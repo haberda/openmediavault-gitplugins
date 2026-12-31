@@ -43,6 +43,12 @@ the build user: `git/`, the Debian to build in). Logs of the last job:
 
 - Jobs run in units `omv-gitplugins-job-<uuid>`, because installing a plugin
   restarts omv-engined, and closing the page must not stop a build.
+- *Update all* runs in the unit `omv-gitplugins-job-all` and starts the job of
+  each plugin from there, this plugin last. An automatic build of the same plugin
+  has the same unit name, so it waits for that first.
+- A page can enable a button only by the selected rows, or if the table has any
+  rows (`hasData`). That is why *Update all* is on a tab whose table lists nothing
+  but the updates.
 - A build can not run inside the hook of `apt-get update`: it takes too long and
   apt holds its lock. The hook starts a unit; `OMV_GITPLUGINS_REFRESH` stops the
   hook from starting it again when the tool refreshes its own source.

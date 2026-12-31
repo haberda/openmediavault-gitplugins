@@ -15,8 +15,9 @@
   rollback UUID     install the version that was built before
   accept UUID       trust a version tag that points to another commit now
   forget UUID       drop the packages and the state of a repository
+  update-all        install the updates of all installed plugins
   run ACTION UUID   run build, install or rollback as a unit and follow its log
-  list | details UUID | log UUID | probe URL     used by the web interface
+  list | details UUID | log UUID|all | probe URL     used by the web interface
   index             write the index of the package folder
 """
 
@@ -53,6 +54,7 @@ LOCK = "/run/omv-gitplugins.lock"
 SOURCES = "/etc/apt/sources.list.d/%s.list" % PLUGIN
 SBUILD_CONFIG = "/usr/share/%s/sbuild.conf" % PLUGIN
 USER = "omv-gitplugins"
+ALL = "all"                     # the name of the job that updates all plugins
 SENDMAIL = "/usr/sbin/sendmail"
 MIRROR = os.environ.get("GITPLUGINS_MIRROR", "http://deb.debian.org/debian")
 SECURITY_MIRROR = os.environ.get(
@@ -1058,35 +1060,29 @@ def is_active(name):
     return p.stdout.strip() in ("active", "activating", "deactivating", "reloading")
 
 
-def start_job(action, uuid):
+def start_job(name, limit, *command):
     """Start a job as a unit of its own: installing a plugin restarts the
     engine of openmediavault, and closing the page must not stop a build."""
-    log = "%s/%s.log" % (LOGS, uuid)
+    log = "%s/%s.log" % (LOGS, name)
     with open(log, "w"):
         pass
     p = subprocess.run(
-        ["systemd-run", "--quiet", "--collect", "--unit=" + unit(uuid), "-p", "Nice=10",
-         "-p", "RuntimeMaxSec=2h", "-p", "StandardOutput=append:" + log,
+        ["systemd-run", "--quiet", "--collect", "--unit=" + unit(name), "-p", "Nice=10",
+         "-p", "RuntimeMaxSec=" + limit, "-p", "StandardOutput=append:" + log,
          "-p", "StandardError=append:" + log,
          "-p", "EnvironmentFile=-/etc/default/" + PLUGIN,
-         "/usr/sbin/omv-gitplugins", "job", action, uuid],
+         "/usr/sbin/omv-gitplugins", *command],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if p.returncode:
         raise Error("The job could not be started: " + plain(p.stdout))
     return log
 
 
-def run_job(action, uuid):
-    """Start a job and show its output until it ends. Returns its result."""
-    find_repo(uuid)
-    if is_active(unit(uuid)):
-        say("A job for this repository is running already.")
-        log = "%s/%s.log" % (LOGS, uuid)
-    else:
-        log = start_job(action, uuid)
+def follow(name, log):
+    """Show the output of a job until it ends."""
     with open(log, errors="replace") as f:
         while True:
-            active = is_active(unit(uuid))
+            active = is_active(unit(name))
             text = f.read()
             if text:
                 sys.stdout.write(text)
@@ -1094,10 +1090,78 @@ def run_job(action, uuid):
             if not active:
                 break
             time.sleep(1)
+
+
+def run_job(action, uuid):
+    """Start a job and show its output until it ends."""
+    find_repo(uuid)
+    if is_active(unit(uuid)):
+        say("A job for this repository is running already.")
+        log = "%s/%s.log" % (LOGS, uuid)
+    else:
+        log = start_job(uuid, "2h", "job", action, uuid)
+    follow(uuid, log)
     result = load(uuid).get("job") or {}
     if result.get("result") == "ok":
         return
     raise Error(result.get("message") or "The job was interrupted.")
+
+
+def updates():
+    """What 'Update all' installs. This plugin comes last, as it replaces the
+    program that does the work."""
+    found = [repo for repo in repos() if row(repo)["hasupdate"]]
+    return sorted(found, key=lambda repo: (repo.package == PLUGIN, repo.package))
+
+
+def update_all():
+    """Install the updates of all installed plugins, one after the other: a
+    problem with one of them does not stop the others."""
+    todo, done, failed = updates(), [], []
+    for number, repo in enumerate(todo, 1):
+        say("%s=== %s (%d of %d) ===" % ("\n" if number > 1 else "", repo.package,
+                                        number, len(todo)))
+        before = installed_version(repo.package)
+        try:
+            if is_active(unit(repo.uuid)):
+                # An automatic build, for example, does not install anything.
+                say("Waiting for another job of this plugin ...")
+                while is_active(unit(repo.uuid)):
+                    time.sleep(1)
+            find_repo(repo.uuid)
+            if row(repo)["hasupdate"]:
+                run_job("install", repo.uuid)
+            else:
+                say("There is nothing to update any more.")
+        except (Error, OSError, subprocess.SubprocessError) as e:
+            failed.append("%s: %s" % (repo.package, plain(str(e), 500)))
+            continue
+        after = installed_version(repo.package)
+        done.append("%s: %s" % (repo.package, after if before == after else
+                                "%s -> %s" % (before, after)))
+    say("\n=== Result ===" if todo else "All installed plugins are up to date.")
+    if done:
+        say("Updated:\n" + "\n".join("  " + x for x in done))
+    if failed:
+        say("FAILED:\n" + "\n".join("  " + x for x in failed))
+    save(ALL, {"result": "failed" if failed else "ok"})
+    return not failed
+
+
+def run_update_all():
+    """Returns 0, or 2 if it went to its end but not every update worked."""
+    if is_active(unit(ALL)):
+        say("The updates are being installed already.")
+        log = "%s/%s.log" % (LOGS, ALL)
+    else:
+        save(ALL, {})
+        # Without a time limit: each update has one.
+        log = start_job(ALL, "infinity", "job-all")
+    follow(ALL, log)
+    result = load(ALL).get("result")
+    if not result:
+        raise Error("The updates were interrupted.")
+    return 0 if result == "ok" else 2
 
 
 ######################################################################
@@ -1200,6 +1264,9 @@ def row(repo):
     installed, version = installed_version(repo.package), available.get("version", "")
     notes = list(state.get("warnings", []))
     published = state.get("published")
+    # The installed version was made from another commit than the one offered.
+    moved = bool(version) and installed == version and \
+        (built_item(state, version) or available)["commit"] != available["commit"]
     if last.get("result") == "running" and not is_active(unit(repo.uuid)):
         last = {"result": "failed", "message": "The last job was interrupted.",
                 "commit": available.get("commit")}
@@ -1227,8 +1294,7 @@ def row(repo):
             status = "ready" if not installed else "updateready"
         else:
             status = "new" if not installed else "update"
-    elif installed == version and (built_item(state, version) or available)["commit"] \
-            != available["commit"]:
+    elif moved:
         status = "failed" if failed else "update"
         notes.append("The installed version is from another commit.")
     else:
@@ -1238,6 +1304,8 @@ def row(repo):
         elif failed:
             status = "failed"
     target = rollback_target(state, installed)
+    canupdate = (bool(installed) and status in ("update", "updateready", "failed", "skipped")
+                 and (newer(version, installed) or moved))
 
     def origin(version, commit=None):
         item = built_item(state, version, commit)
@@ -1250,7 +1318,10 @@ def row(repo):
         "installedorigin": origin(installed),
         "availableorigin": origin(version, available.get("commit")),
         "prerelease": available.get("prerelease", False), "status": status,
-        "caninstall": status in ("new", "ready", "update", "updateready", "failed", "skipped"),
+        "caninstall": not installed and status in ("new", "ready", "failed"),
+        "canupdate": canupdate,
+        # Somebody went back from a skipped version, so only ask for it by name.
+        "hasupdate": canupdate and state.get("skip") != version,
         "canbuild": bool(version) and status not in ("busy", "error", "changed"),
         "canaccept": status == "changed", "busy": status == "busy",
         "rollback": target["version"] if target else "",
@@ -1332,7 +1403,7 @@ def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
-    for name in ("update", "list", "index"):
+    for name in ("update", "update-all", "job-all", "list", "index"):
         sub.add_parser(name)
     sub.add_parser("check").add_argument("uuid", nargs="*")
     for name in ("build", "install", "rollback", "accept", "forget", "details", "log"):
@@ -1359,6 +1430,10 @@ def main():
         print(json.dumps(probe(args)))
     elif command == "update":
         update()
+    elif command == "update-all":
+        return run_update_all()
+    elif command == "job-all":
+        return 0 if update_all() else 1
     elif command == "index":
         write_index()
     elif command == "check":
@@ -1382,7 +1457,8 @@ def main():
     elif command == "details":
         print(details(find_repo(args.uuid)))
     elif command == "log":
-        find_repo(args.uuid)
+        if args.uuid != ALL:
+            find_repo(args.uuid)
         with contextlib.suppress(FileNotFoundError):
             with open("%s/%s.log" % (LOGS, args.uuid), errors="replace") as f:
                 sys.stdout.write(f.read())

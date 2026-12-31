@@ -34,10 +34,16 @@ Everything is under **System > Git Plugins**.
 1. **Add**: paste the link that `git clone` uses, and confirm that you trust
    the author. The repository is read at once, and refused with the reason if it
    can not work.
-2. **Install or update**: gets the newest version and installs it. If the author
+2. **Install**: gets the newest version and installs it. If the author
    attached a package to the release, that one is used. Otherwise it is built
    here; the first build also downloads a small Debian system, which takes about
    a minute. *Download or build only* adds the plugin to **System > Plugins** instead.
+
+**Update** installs the newest version of the selected plugin. The **Updates** tab
+lists only the installed plugins that have a newer version, and **Update all**
+there installs all of them, one after the other. If one fails, the others are
+still updated, and the result names both; it is also kept under *Log of the last
+Update all*. A version that you went back from is left out.
 
 Other buttons: *Check for new versions*, *Details and changes*, *Log of the
 last job*, *Go back to the previous version* and *Remove from the list*,
@@ -59,7 +65,8 @@ Every time the system updates its package lists (`apt-get update`, daily on
 openmediavault, or *Check* on the Updates page), the repositories are checked in
 the background. New versions of **installed** plugins are downloaded or built and then
 listed under **System > Update Management** a minute or so later, and
-`omv-upgrade` or `apt-get upgrade` installs them.
+`omv-upgrade` or `apt-get upgrade` installs them. *Update all* on the **Updates** tab
+of **System > Git Plugins** does the same for the plugins of this list only.
 
 Under *Settings* you can turn off the automatic downloads and builds, or the check. Emails
 about new versions are turned on under **System > Notification**.

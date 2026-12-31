@@ -23,7 +23,7 @@ data:
       - type: checkbox
         name: autobuild
         label: _("Download or build new versions of installed plugins automatically")
-        hint: _("They are then listed under System > Update Management like all other updates, and installed together with them. Without this, use the Install or update button in the list.")
+        hint: _("They are then listed under System > Update Management like all other updates, and installed together with them. Without this, use Update or Update all in the list.")
         value: true
         modifiers:
           - type: disabled

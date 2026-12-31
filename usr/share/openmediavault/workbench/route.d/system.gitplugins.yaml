@@ -7,4 +7,4 @@ type: route
 data:
   url: "/system/gitplugins"
   title: _("Git Plugins")
-  component: omv-system-gitplugins-datatable-page
+  component: omv-system-gitplugins-tabs-page

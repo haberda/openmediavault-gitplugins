@@ -86,9 +86,9 @@ release 1.3 'override_dh_auto_build:\n\tid -u; ls -ld /srv /root /home; test ! -
 out=$(run install); is "a build does not see this system" "$? $(installed)" "0 1.3"
 (cd "$G" && echo y >>README && git add -A && git commit -qm y && git tag -f v1.3 >/dev/null && git update-server-info)
 omv-gitplugins check >/dev/null
-is "a moved tag is noticed" "$(row status) $(row caninstall)" "changed false"
+is "a moved tag is noticed" "$(row status) $(row canupdate)" "changed false"
 out=$(run install); is "and not built" $? 1
-rpc accept "{\"uuid\":\"$(row uuid)\"}" >/dev/null; is "until it is accepted" "$(row status) $(row caninstall)" "update true"
+rpc accept "{\"uuid\":\"$(row uuid)\"}" >/dev/null; is "until it is accepted" "$(row status) $(row canupdate)" "update true"
 out=$(run install); is "then the new commit is installed" "$? $(installed) $(row status)" "0 1.3 ok"
 
 has "automatic builds can be turned off" "$(rpc setSettings '{"autocheck":true,"autobuild":false}')" '"autobuild":false'

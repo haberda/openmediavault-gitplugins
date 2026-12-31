@@ -1,3 +1,12 @@
+openmediavault-gitplugins (8.1.0) unstable; urgency=medium
+
+  * Separate buttons to install and to update a plugin.
+  * New tab "Updates" that lists the installed plugins with a newer version,
+    with a button to update all of them at once. If one fails, the others are
+    still updated. This plugin itself is updated last.
+
+ -- openmediavault-gitplugins contributors <haberda@users.noreply.github.com>  Wed, 30 Dec 2026 17:30:00 -0800
+
 openmediavault-gitplugins (8.0.0) unstable; urgency=medium
 
   * First regular release. The version now starts with 8, the version of
