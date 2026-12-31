@@ -13,6 +13,20 @@ packages need neither.
 > add here. The sandbox described below protects the system from the build, not
 > from the plugin once it is installed.
 
+## Install
+
+Log in to openmediavault 8 as root, over SSH or at its screen, and run:
+
+```sh
+wget -qO- https://raw.githubusercontent.com/haberda/openmediavault-gitplugins/main/install.sh | sh
+```
+
+[The script](install.sh) downloads the package of the latest release, checks it
+and installs it with `apt`. It can be run again at any time, but does not have
+to be: the plugin updates itself. You can also download the package from the
+[releases](https://github.com/haberda/openmediavault-gitplugins/releases/latest)
+and install it with `apt install ./openmediavault-gitplugins_*_all.deb`.
+
 ## Use
 
 Everything is under **System > Git Plugins**.

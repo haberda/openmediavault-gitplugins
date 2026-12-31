@@ -28,7 +28,9 @@ Git repositories. User documentation is in `README.md`.
 | `usr/share/openmediavault/engined/module/gitplugins.inc` | Only adds the switch to System > Notification |
 | `etc/apt/update-post-invoke-success.d/` | Starts `omv-gitplugins-update.service` after `apt-get update` |
 | `usr/share/openmediavault/workbench/` | Pages (YAML) |
+| `install.sh` | Installs the latest release from GitHub. Users run it from `main`, so a push changes it for everybody at once. Not in the package |
 | `tests/test_gitplugins.py` | Unit tests |
+| `tests/test_install.py` | Unit tests of `install.sh`, with programs that only pretend |
 | `tests/vm/updates.sh` | Life of a small plugin on a real OMV. Only for a throwaway VM |
 | `tests/vm/own-repository.sh` | The entry of this plugin in its own list, with old and new packages. Only for a throwaway VM |
 
