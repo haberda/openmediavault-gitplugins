@@ -46,6 +46,8 @@ the build user: `git/`, the Debian to build in). Logs of the last job:
 - *Update all* runs in the unit `omv-gitplugins-job-all` and starts the job of
   each plugin from there, this plugin last. An automatic build of the same plugin
   has the same unit name, so it waits for that first.
+- A form page loads its saved values only if its route has `editing: true`.
+  Otherwise it shows the defaults, and saving overwrites the settings with them.
 - A page can enable a button only by the selected rows, or if the table has any
   rows (`hasData`). That is why *Update all* is on a tab whose table lists nothing
   but the updates.

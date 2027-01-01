@@ -7,5 +7,6 @@ type: route
 data:
   url: "/system/gitplugins/settings"
   title: _("Settings")
+  editing: true
   notificationTitle: _("Updated the settings.")
   component: omv-system-gitplugins-settings-form-page

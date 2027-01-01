@@ -1,3 +1,10 @@
+openmediavault-gitplugins (8.1.1) unstable; urgency=medium
+
+  * Fix the Settings page: it always showed both options as turned on, so
+    saving it turned on again what had been turned off.
+
+ -- openmediavault-gitplugins contributors <haberda@users.noreply.github.com>  Thu, 31 Dec 2026 19:45:00 -0800
+
 openmediavault-gitplugins (8.1.0) unstable; urgency=medium
 
   * Separate buttons to install and to update a plugin.

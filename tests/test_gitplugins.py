@@ -157,6 +157,22 @@ class Pages(unittest.TestCase):
         self.assertEqual(components, used)
         self.assertEqual(len(used), 6)
 
+    def test_forms_load_their_values(self):
+        """Without "editing" a form shows its defaults, and saves them."""
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("needs python3-yaml")
+        found = {}
+        for path in glob.glob(self.ROOT + "/workbench/route.d/*.yaml"):
+            with open(path) as f:
+                route = yaml.safe_load(f)["data"]
+            if route["component"].endswith("-form-page"):
+                found[route["url"]] = route.get("editing", False)
+        self.assertEqual(found, {"/system/gitplugins/create": False,
+                                 "/system/gitplugins/edit/:uuid": True,
+                                 "/system/gitplugins/settings": True})
+
     def test_buttons(self):
         """What enables the buttons, and that a method exists for each."""
         try:
